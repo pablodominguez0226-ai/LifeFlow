@@ -198,7 +198,7 @@ export const StatsView: React.FC = () => {
           </div>
 
           <div className="p-3.5 bg-[#18181B] border border-[#27272A] rounded-xl text-[11px] text-zinc-300">
-            <strong className="text-white">Fase Macro 1 Activa:</strong> Foco en Paradigmas 1P (25/09) manteniendo avances sostenidos en el Final de Diseño (08/10).
+            <strong className="text-white">Planificación Dinámica:</strong> Progreso sostenido y equilibrio calculado en base a tus materias y metas activas.
           </div>
         </div>
       </div>

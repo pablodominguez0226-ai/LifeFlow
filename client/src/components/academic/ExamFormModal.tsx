@@ -202,7 +202,7 @@ const ExamModalContent: React.FC<{
             required
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Ej. 1.º Parcial Paradigmas"
+            placeholder="Ej. 1.º Parcial Algoritmos"
             className="w-full bg-[#18181B] border border-[#27272A] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition-colors"
           />
         </div>

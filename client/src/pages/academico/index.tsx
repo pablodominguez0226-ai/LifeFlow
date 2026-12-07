@@ -15,9 +15,17 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { api, fetchApi } from '../../api/client';
+import { api, fetchApi, getScopedStorageKey } from '../../api/client';
+import {
+  getArgentinaExamDiffDays,
+  formatExamCountdownLabel,
+  formatCalendarDateEs,
+  extractCalendarDateStr,
+  addDaysToDateStr,
+  getArgentinaTodayStr,
+} from '../../utils/argentinaDate';
 
-export type ModalType = 'SYLLABUS' | 'EDIT_COURSE' | null;
+export type ModalType = 'SYLLABUS' | 'EDIT_COURSE' | 'ADD_EXAM' | 'EDIT_EXAM' | null;
 
 export interface ExamItem {
   id: string;
@@ -25,6 +33,7 @@ export interface ExamItem {
   date: string;
   dateFormatted: string;
   daysRemaining: number;
+  countdownLabel: string;
   weight: number;
   isCritical: boolean;
 }
@@ -65,205 +74,30 @@ export interface AcademicSubject {
   color?: string;
 }
 
-const LOCAL_STORAGE_KEY = 'lifeflow_academic_custom_subjects_v1';
-
-const INITIAL_SUBJECTS: AcademicSubject[] = [
-  {
-    id: 'subj-paradigmas',
-    name: 'Paradigmas de Programación',
-    code: 'PAR-2026',
-    statusBadge: 'En Cursada',
-    progressPerc: 67,
-    completedTopicsCount: 2,
-    totalTopicsCount: 3,
-    syllabus: [
-      { id: 1, title: 'Unidad 1: Paradigma Funcional (Haskell)', completed: true },
-      { id: 2, title: 'Unidad 2: Paradigma Lógico (Prolog)', completed: true },
-      { id: 3, title: 'Unidad 3: Objetos y Polimorfismo', completed: false },
-    ],
-    priorityWeight: 2.0,
-    color: '#E50914',
-    schedules: [
-      { id: 'sch-1', day: 'Lunes', time: '08:00 - 12:00', shift: 'Mañana' },
-      { id: 'sch-2', day: 'Viernes', time: '08:00 - 12:00', shift: 'Mañana' },
-    ],
-    exams: [
-      {
-        id: 'exam-1',
-        title: '2º Parcial',
-        date: '2026-11-06T08:00:00.000Z',
-        dateFormatted: 'Viernes 6 de Noviembre',
-        daysRemaining: 2,
-        weight: 2.0,
-        isCritical: true,
-      },
-      {
-        id: 'exam-2',
-        title: 'Examen Global',
-        date: '2026-11-21T08:00:00.000Z',
-        dateFormatted: 'Sábado 21 de Noviembre',
-        daysRemaining: 17,
-        weight: 2.0,
-        isCritical: false,
-      },
-    ],
-    units: [
-      {
-        id: 'u-1',
-        unitNumber: 1,
-        title: 'Programación Funcional',
-        topics: [
-          { id: 't-1', title: 'Inmutabilidad y Funciones Puras', completed: true },
-          { id: 't-2', title: 'Funciones de Orden Superior & Lambdas', completed: true },
-          { id: 't-3', title: 'Composición y Currying', completed: true },
-          { id: 't-4', title: 'Recursión de Cola (Tail Call Optimization)', completed: true },
-          { id: 't-5', title: 'Mónadas y Manejo Seguro de Efectos', completed: true },
-        ],
-      },
-      {
-        id: 'u-2',
-        unitNumber: 2,
-        title: 'Programación Orientada a Objetos Avanzada',
-        topics: [
-          { id: 't-6', title: 'Polimorfismo Paramétrico & Subtipado', completed: true },
-          { id: 't-7', title: 'Patrones de Diseño Comportamentales', completed: true },
-          { id: 't-8', title: 'Modelos de Dominio y Principios SOLID', completed: true },
-          { id: 't-9', title: 'Metaprogramación y Reflexión', completed: true },
-          { id: 't-10', title: 'Inyección de Dependencias desacoplada', completed: false },
-        ],
-      },
-      {
-        id: 'u-3',
-        unitNumber: 3,
-        title: 'Programación Lógica y Resolución de Restricciones',
-        topics: [
-          { id: 't-11', title: 'Bases de Conocimiento: Hechos y Reglas', completed: true },
-          { id: 't-12', title: 'Unificación y Resolución SLD', completed: true },
-          { id: 't-13', title: 'Backtracking y Corte (Cut Operator)', completed: true },
-          { id: 't-14', title: 'Aritmética y Listas en Prolog', completed: true },
-          { id: 't-15', title: 'Gramáticas de Cláusulas Definidas (DCG)', completed: false },
-        ],
-      },
-      {
-        id: 'u-4',
-        unitNumber: 4,
-        title: 'Concurrencia y Nuevos Paradigmas',
-        topics: [
-          { id: 't-16', title: 'Modelo de Actores y Canales CSP', completed: false },
-          { id: 't-17', title: 'Manejo de Memoria Transaccional (STM)', completed: false },
-          { id: 't-18', title: 'Programación Reactiva y Streams', completed: false },
-          { id: 't-19', title: 'Sistemas Distribuidos y Tolerancia a Fallos', completed: false },
-          { id: 't-20', title: 'Evaluación Comparativa de Paradigmas', completed: false },
-        ],
-      },
-    ],
-  },
-  {
-    id: 'subj-economia',
-    name: 'Economía',
-    code: 'ECO-2026',
-    statusBadge: 'En Cursada',
-    progressPerc: 67,
-    completedTopicsCount: 2,
-    totalTopicsCount: 3,
-    syllabus: [
-      { id: 1, title: 'Unidad 1: Microeconomía y Elasticidad', completed: true },
-      { id: 2, title: 'Unidad 2: Estructuras de Mercado y Costos', completed: true },
-      { id: 3, title: 'Unidad 3: Cuentas Nacionales e Inflación', completed: false },
-    ],
-    priorityWeight: 1.5,
-    color: '#3b82f6',
-    schedules: [
-      { id: 'sch-3', day: 'Jueves', time: '19:30 - 22:30', shift: 'Noche' },
-    ],
-    exams: [
-      {
-        id: 'exam-3',
-        title: '3º Parcial',
-        date: '2026-11-13T08:00:00.000Z',
-        dateFormatted: 'Viernes 13 de Noviembre',
-        daysRemaining: 9,
-        weight: 1.5,
-        isCritical: false,
-      },
-    ],
-    units: [
-      {
-        id: 'u-21',
-        unitNumber: 1,
-        title: 'Microeconomía y Teoría de Mercados',
-        topics: [
-          { id: 't-21', title: 'Oferta, Demanda y Punto de Equilibrio', completed: true },
-          { id: 't-22', title: 'Elasticidad Precio e Ingreso', completed: true },
-          { id: 't-23', title: 'Estructuras: Competencia Perfecta vs Monopolio', completed: true },
-          { id: 't-24', title: 'Teoría del Consumidor & Curvas de Indiferencia', completed: true },
-          { id: 't-25', title: 'Costos Marginales y Rendimientos de Escala', completed: true },
-        ],
-      },
-      {
-        id: 'u-22',
-        unitNumber: 2,
-        title: 'Macroeconomía y Variables Agregadas',
-        topics: [
-          { id: 't-26', title: 'Producto Bruto Interno (PBI) Nominal y Real', completed: true },
-          { id: 't-27', title: 'Inflación, Índices de Precios y Masa Monetaria', completed: true },
-          { id: 't-28', title: 'Política Fiscal y Presupuesto Público', completed: true },
-          { id: 't-29', title: 'Balanza de Pagos y Tipo de Cambio', completed: true },
-          { id: 't-30', title: 'Modelo IS-LM en Economía Cerrada y Abierta', completed: false },
-        ],
-      },
-      {
-        id: 'u-23',
-        unitNumber: 3,
-        title: 'Finanzas Corporativas y Evaluación de Proyectos',
-        topics: [
-          { id: 't-31', title: 'Valor Tiempo del Dinero y Tasa de Descuento', completed: true },
-          { id: 't-32', title: 'Valor Actual Neto (VAN) y Tasa Interna de Retorno (TIR)', completed: true },
-          { id: 't-33', title: 'Flujo de Fondos Proyectado y Capital de Trabajo', completed: false },
-          { id: 't-34', title: 'Análisis de Sensibilidad y Riesgo', completed: false },
-          { id: 't-35', title: 'Estructura de Capital y Costo Promedio Ponderado (WACC)', completed: false },
-        ],
-      },
-      {
-        id: 'u-24',
-        unitNumber: 4,
-        title: 'Economía Internacional y Desarrollo',
-        topics: [
-          { id: 't-36', title: 'Ventajas Comparativas y Comercio Exterior', completed: false },
-          { id: 't-37', title: 'Aranceles y Políticas Proteccionistas', completed: false },
-          { id: 't-38', title: 'Crecimiento Económico Sostenible', completed: false },
-          { id: 't-39', title: 'Mercados Financieros Globales', completed: false },
-          { id: 't-40', title: 'Políticas de Desarrollo Productivo', completed: false },
-        ],
-      },
-    ],
-  },
-];
-
 export const getDefaultTopicsForSubject = (
-  subjectName: string
+  _subjectName: string
 ): Array<{ id: number; title: string; completed: boolean }> => {
-  const nameLower = subjectName.toLowerCase();
-  if (nameLower.includes('paradigmas')) {
-    return [
-      { id: 1, title: 'Unidad 1: Paradigma Funcional (Haskell)', completed: true },
-      { id: 2, title: 'Unidad 2: Paradigma Lógico (Prolog)', completed: true },
-      { id: 3, title: 'Unidad 3: Objetos y Polimorfismo', completed: false },
-    ];
-  }
-  if (nameLower.includes('econom')) {
-    return [
-      { id: 1, title: 'Unidad 1: Microeconomía y Elasticidad', completed: true },
-      { id: 2, title: 'Unidad 2: Estructuras de Mercado y Costos', completed: true },
-      { id: 3, title: 'Unidad 3: Cuentas Nacionales e Inflación', completed: false },
-    ];
-  }
   return [
-    { id: 1, title: 'Unidad 1: Conceptos Fundamentales', completed: true },
-    { id: 2, title: 'Unidad 2: Práctica y Desarrollo', completed: false },
-    { id: 3, title: 'Unidad 3: Cierre y Examen', completed: false },
+    { id: 1, title: 'Unidad 1: Conceptos Fundamentales', completed: false },
+    { id: 2, title: 'Unidad 2: Práctica y Aplicación', completed: false },
+    { id: 3, title: 'Unidad 3: Repaso y Cierre', completed: false },
   ];
 };
+
+function enrichExamItem(raw: any): ExamItem {
+  const diffDays = getArgentinaExamDiffDays(raw.date);
+  const weight = Number(raw.weight ?? 1.0);
+  return {
+    id: String(raw.id),
+    title: String(raw.type || raw.title || 'Examen'),
+    date: String(raw.date),
+    dateFormatted: formatCalendarDateEs(raw.date),
+    daysRemaining: diffDays,
+    countdownLabel: formatExamCountdownLabel(diffDays),
+    weight,
+    isCritical: diffDays >= 0 && diffDays <= 7,
+  };
+}
 
 interface SyllabusContentProps {
   subject: AcademicSubject;
@@ -320,7 +154,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
     setIsSaving(true);
     setFeedback(null);
 
-    // 1. Actualización optimista local inmediata sin reiniciar hooks globales
     if (onSubjectUpdated) {
       onSubjectUpdated({
         syllabus: topics,
@@ -330,7 +163,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
       });
     }
 
-    // 2. Envío en segundo plano vía PUT a la API
     try {
       await api.saveAcademicSyllabus({
         subjectName: subject.name,
@@ -348,7 +180,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Progreso del Temario */}
       <div className="flex items-center justify-between text-xs text-zinc-400 bg-[#0d1117] p-3 rounded-xl border border-[#30363d]">
         <div className="flex items-center gap-2">
           <BookOpen className="w-4 h-4 text-[#e50914]" />
@@ -359,7 +190,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
         </span>
       </div>
 
-      {/* 1. Lista de temas con checkboxes nativos interactivos */}
       <div className="overflow-y-auto space-y-2 pr-1 max-h-[42vh]">
         {topics.length === 0 ? (
           <p className="text-xs text-zinc-500 italic py-6 text-center">
@@ -367,11 +197,11 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
           </p>
         ) : (
           topics.map((topic) => (
-            <label
+            <div
               key={topic.id}
-              className="flex items-center justify-between p-3 rounded-xl bg-[#0d1117] border border-[#30363d] hover:border-zinc-500 transition-colors cursor-pointer select-none"
+              className="flex items-center justify-between p-3 rounded-xl bg-[#0d1117] border border-[#30363d] hover:border-zinc-500 transition-colors gap-2"
             >
-              <div className="flex items-center gap-3 min-w-0 pr-2">
+              <label className="flex items-center gap-3 min-w-0 pr-2 flex-1 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={topic.completed}
@@ -385,7 +215,7 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
                 >
                   {topic.title}
                 </span>
-              </div>
+              </label>
 
               <div className="flex items-center gap-2 shrink-0">
                 <span
@@ -406,12 +236,11 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-            </label>
+            </div>
           ))
         )}
       </div>
 
-      {/* 2. Input + botón "+ Agregar Tema" para sumar unidades nuevas al array */}
       <form onSubmit={handleAddTopic} className="pt-2 border-t border-[#30363d] flex gap-2">
         <input
           type="text"
@@ -430,7 +259,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
         </button>
       </form>
 
-      {/* Feedback mensaje inline */}
       {feedback && (
         <div className="p-2.5 rounded-xl bg-[#0d281e] border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
           <Check className="w-3.5 h-3.5 stroke-[3]" />
@@ -438,7 +266,6 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
         </div>
       )}
 
-      {/* 3. Botones de acción */}
       <div className="pt-3 border-t border-[#30363d] flex items-center justify-between">
         <button
           type="button"
@@ -478,25 +305,39 @@ export const SyllabusContent: React.FC<SyllabusContentProps> = ({
 interface EditCourseContentProps {
   subject: AcademicSubject;
   onClose: () => void;
-  onSubjectUpdated?: (updated: Partial<AcademicSubject>) => void;
+  onSaved: () => Promise<void>;
 }
 
 export const EditCourseContent: React.FC<EditCourseContentProps> = ({
   subject,
   onClose,
-  onSubjectUpdated,
+  onSaved,
 }) => {
-  const [schedules, setSchedules] = useState<ClassSchedule[]>(() =>
+  const [subjectName, setSubjectName] = useState(subject.name);
+  const [schedules, setSchedules] = useState<
+    Array<{ id: string; day: string; startTime: string; endTime: string }>
+  >(() =>
     subject.schedules && subject.schedules.length > 0
-      ? JSON.parse(JSON.stringify(subject.schedules))
-      : [{ id: 'sch-default', day: 'Lunes', time: '08:00 - 12:00', shift: 'Mañana' }]
+      ? subject.schedules.map((s) => {
+          const parts = String(s.time || '08:00 - 12:00')
+            .split('-')
+            .map((p) => p.trim());
+          return {
+            id: s.id,
+            day: s.day || 'Lunes',
+            startTime: parts[0] || '08:00',
+            endTime: parts[1] || '12:00',
+          };
+        })
+      : []
   );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleAddSchedule = () => {
-    const newId = `sch-${Date.now()}`;
     setSchedules((prev) => [
       ...prev,
-      { id: newId, day: 'Lunes', time: '08:00 - 12:00', shift: 'Mañana' },
+      { id: `sch-${Date.now()}-${Math.random()}`, day: 'Lunes', startTime: '08:00', endTime: '12:00' },
     ]);
   };
 
@@ -504,30 +345,72 @@ export const EditCourseContent: React.FC<EditCourseContentProps> = ({
     setSchedules((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const handleSave = (e: React.FormEvent | React.MouseEvent) => {
+  const handleSave = async (e: React.FormEvent | React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (onSubjectUpdated) {
-      onSubjectUpdated({ schedules });
+    const trimmed = subjectName.trim();
+    if (!trimmed) {
+      setError('El nombre de la materia es obligatorio.');
+      return;
     }
-    onClose();
+
+    try {
+      setSaving(true);
+      setError(null);
+      await api.updateAcademicSubject({
+        originalName: subject.name,
+        name: trimmed,
+        schedules: schedules.map((s) => ({
+          day: s.day,
+          startTime: s.startTime,
+          endTime: s.endTime,
+        })),
+      });
+      await onSaved();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'No se pudieron guardar los cambios.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="space-y-4">
+    <form onSubmit={handleSave} className="space-y-4">
+      {error && (
+        <div className="p-3 rounded-xl bg-red-950/70 border border-red-800 text-xs text-red-300">
+          {error}
+        </div>
+      )}
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-bold text-zinc-300">Nombre de la Materia *</label>
+        <input
+          type="text"
+          required
+          value={subjectName}
+          onChange={(e) => setSubjectName(e.target.value)}
+          className="w-full px-3.5 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
+        />
+      </div>
+
       <p className="text-xs text-zinc-400">
-        Modifica los días, bloques horarios y turnos de cursado semanal de esta materia.
+        Configura los días y horarios de cursado semanal de esta materia (persistente en DB).
       </p>
 
-      <div className="space-y-3 max-h-[45vh] overflow-y-auto pr-1">
-        {schedules.map((sch, idx) => (
-          <div
-            key={sch.id}
-            className="p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d] space-y-3"
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-zinc-300">
-              <span>Bloque {idx + 1}</span>
-              {schedules.length > 1 && (
+      <div className="space-y-3 max-h-[38vh] overflow-y-auto pr-1">
+        {schedules.length === 0 ? (
+          <div className="p-4 rounded-xl bg-[#0d1117] border border-dashed border-[#30363d] text-xs text-zinc-500 text-center">
+            Sin horarios de cursado cargados (solo mesa de examen).
+          </div>
+        ) : (
+          schedules.map((sch, idx) => (
+            <div
+              key={sch.id}
+              className="p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d] space-y-3"
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-zinc-300">
+                <span>Bloque {idx + 1}</span>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -538,68 +421,64 @@ export const EditCourseContent: React.FC<EditCourseContentProps> = ({
                   className="text-red-400 hover:text-red-300 text-[10px] flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
-                  Eliminar
+                  Quitar
                 </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="text-[10px] text-zinc-400 font-bold block mb-1">Día</label>
-                <select
-                  value={sch.day}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSchedules((prev) =>
-                      prev.map((s) => (s.id === sch.id ? { ...s, day: val } : s))
-                    );
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs"
-                >
-                  {['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'].map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
               </div>
 
-              <div>
-                <label className="text-[10px] text-zinc-400 font-bold block mb-1">Horario</label>
-                <input
-                  type="text"
-                  value={sch.time}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSchedules((prev) =>
-                      prev.map((s) => (s.id === sch.id ? { ...s, time: val } : s))
-                    );
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs font-mono"
-                  placeholder="08:00 - 12:00"
-                />
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] text-zinc-400 font-bold block mb-1">Día</label>
+                  <select
+                    value={sch.day}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSchedules((prev) =>
+                        prev.map((s) => (s.id === sch.id ? { ...s, day: val } : s))
+                      );
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs"
+                  >
+                    {['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'].map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <label className="text-[10px] text-zinc-400 font-bold block mb-1">Turno</label>
-                <select
-                  value={sch.shift}
-                  onChange={(e) => {
-                    const val = e.target.value as 'Mañana' | 'Tarde' | 'Noche';
-                    setSchedules((prev) =>
-                      prev.map((s) => (s.id === sch.id ? { ...s, shift: val } : s))
-                    );
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs"
-                >
-                  <option value="Mañana">Mañana</option>
-                  <option value="Tarde">Tarde</option>
-                  <option value="Noche">Noche</option>
-                </select>
+                <div>
+                  <label className="text-[10px] text-zinc-400 font-bold block mb-1">Inicio</label>
+                  <input
+                    type="time"
+                    value={sch.startTime}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSchedules((prev) =>
+                        prev.map((s) => (s.id === sch.id ? { ...s, startTime: val } : s))
+                      );
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs font-mono [color-scheme:dark]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-zinc-400 font-bold block mb-1">Fin</label>
+                  <input
+                    type="time"
+                    value={sch.endTime}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSchedules((prev) =>
+                        prev.map((s) => (s.id === sch.id ? { ...s, endTime: val } : s))
+                      );
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#161b22] border border-[#30363d] text-white text-xs font-mono [color-scheme:dark]"
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          ))
+        )}
       </div>
 
       <button
@@ -625,15 +504,157 @@ export const EditCourseContent: React.FC<EditCourseContentProps> = ({
         </button>
 
         <button
-          type="button"
-          onClick={handleSave}
-          className="flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold bg-[#e50914] hover:bg-[#b80710] text-white shadow-lg shadow-[#e50914]/20 transition-all active:scale-[0.98] cursor-pointer"
+          type="submit"
+          disabled={saving}
+          className="flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold bg-[#e50914] hover:bg-[#b80710] text-white shadow-lg shadow-[#e50914]/20 transition-all cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5 stroke-[3]" />
-          <span>Guardar Cursado</span>
+          <span>{saving ? 'Guardando...' : 'Guardar Cambios'}</span>
         </button>
       </div>
-    </div>
+    </form>
+  );
+};
+
+interface AddExamToSubjectContentProps {
+  subject: AcademicSubject;
+  examToEdit?: ExamItem | null;
+  onClose: () => void;
+  onExamAdded: () => Promise<void>;
+}
+
+const AddExamToSubjectContent: React.FC<AddExamToSubjectContentProps> = ({
+  subject,
+  examToEdit,
+  onClose,
+  onExamAdded,
+}) => {
+  const isEditing = Boolean(examToEdit?.id);
+  const [examType, setExamType] = useState(examToEdit?.title || 'Final Regular');
+  const [examDate, setExamDate] = useState(() =>
+    examToEdit?.date
+      ? extractCalendarDateStr(examToEdit.date)
+      : addDaysToDateStr(getArgentinaTodayStr(), 14)
+  );
+  const [weight, setWeight] = useState(examToEdit?.weight ?? 2.0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const STANDARD_EXAM_TYPES = [
+    'Final Regular',
+    'Final Libre',
+    '1.º Parcial',
+    '2.º Parcial',
+    '3.º Parcial',
+    'Recuperatorio',
+    'Examen Global',
+  ];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!examDate) {
+      setError('Selecciona la fecha del examen.');
+      return;
+    }
+    try {
+      setSaving(true);
+      setError(null);
+      if (isEditing && examToEdit) {
+        await api.updateExam(examToEdit.id, {
+          subject: subject.name,
+          type: examType,
+          date: examDate,
+          weight: Number(weight),
+        });
+      } else {
+        await api.createExam({
+          subject: subject.name,
+          type: examType,
+          date: examDate,
+          weight: Number(weight),
+        });
+      }
+      await onExamAdded();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'No se pudo guardar el examen.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      {error && (
+        <div className="p-3 rounded-xl bg-red-950/70 border border-red-800 text-xs text-red-300">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold text-zinc-300">Tipo de Examen</label>
+          <select
+            value={examType}
+            onChange={(e) => setExamType(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
+          >
+            {STANDARD_EXAM_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+            {!STANDARD_EXAM_TYPES.includes(examType) && (
+              <option value={examType}>{examType}</option>
+            )}
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold text-zinc-300">Fecha del Examen</label>
+          <input
+            type="date"
+            required
+            value={examDate}
+            onChange={(e) => setExamDate(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs font-mono focus:outline-none focus:border-[#E50914] [color-scheme:dark]"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-2 p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d]">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-bold text-zinc-300">Ponderación (1.0 - 2.0)</span>
+          <span className="font-mono font-bold text-[#f85149]">{Number(weight).toFixed(1)}x</span>
+        </div>
+        <input
+          type="range"
+          min="1.0"
+          max="2.0"
+          step="0.1"
+          value={weight}
+          onChange={(e) => setWeight(parseFloat(e.target.value))}
+          className="w-full accent-[#E50914] cursor-pointer"
+        />
+      </div>
+
+      <div className="pt-3 border-t border-[#30363d] flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-4 py-2 rounded-xl text-xs font-bold text-zinc-400 hover:text-white hover:bg-[#21262d] transition-colors cursor-pointer"
+        >
+          Cancelar
+        </button>
+        <button
+          type="submit"
+          disabled={saving}
+          className="px-5 py-2 rounded-xl text-xs font-bold bg-[#E50914] hover:bg-[#b80710] text-white cursor-pointer disabled:opacity-50"
+        >
+          {saving ? 'Guardando...' : isEditing ? 'Guardar Cambios' : '+ Guardar Examen'}
+        </button>
+      </div>
+    </form>
   );
 };
 
@@ -648,7 +669,6 @@ interface AcademicoPageProps {
 }
 
 export const AcademicoPage: React.FC<AcademicoPageProps> = ({
-  onSync,
   onOpenDailyPlanner,
   onOpenWeeklyGenerator,
   onOpenRecurringRules,
@@ -658,24 +678,31 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
 }) => {
   const [subjects, setSubjects] = useState<AcademicSubject[]>(() => {
     try {
-      const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const storageKey = getScopedStorageKey('academic_custom_subjects_v2');
+      const stored = localStorage.getItem(storageKey);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
     } catch (e) {
       console.warn('Could not read subjects from localStorage', e);
     }
-    return INITIAL_SUBJECTS;
+    return [];
   });
 
   const [isLoading, setIsLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-
-  // 1. Aislamiento del Estado del Modal en el componente raíz
-  const [activeModal, setActiveModal] = useState<{ type: ModalType; subject: AcademicSubject } | null>(null);
+  const [activeModal, setActiveModal] = useState<{
+    type: ModalType;
+    subject: AcademicSubject;
+    exam?: ExamItem;
+  } | null>(null);
+  const [confirmDeleteSubjectName, setConfirmDeleteSubjectName] = useState<string | null>(null);
+  const [deletingSubjectName, setDeletingSubjectName] = useState<string | null>(null);
+  const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(null);
+  const [deletingExamId, setDeletingExamId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -684,28 +711,30 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
 
   const [isNewSubjectModalOpen, setIsNewSubjectModalOpen] = useState(false);
 
-  // New Subject Form State
+  // New Subject / Exam Form State (siempre basado en fecha real Argentina UTC-3)
   const [formName, setFormName] = useState('');
+  const [includeSchedule, setIncludeSchedule] = useState(false);
   const [formScheduleDay, setFormScheduleDay] = useState('Lunes');
   const [formScheduleTime, setFormScheduleTime] = useState('08:00 - 12:00');
   const [formShift, setFormShift] = useState<'Mañana' | 'Tarde' | 'Noche'>('Mañana');
-  const [formExamType, setFormExamType] = useState('1.º Parcial');
-  const [formExamDate, setFormExamDate] = useState('2026-11-20');
+  const [formExamType, setFormExamType] = useState('Final Regular');
+  const [formExamDate, setFormExamDate] = useState(() =>
+    addDaysToDateStr(getArgentinaTodayStr(), 14)
+  );
   const [formWeight, setFormWeight] = useState(1.5);
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formFeedback, setFormFeedback] = useState<string | null>(null);
 
-  // Synchronize state with LocalStorage
   const saveSubjects = (newSubjects: AcademicSubject[]) => {
     setSubjects(newSubjects);
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(newSubjects));
+      const storageKey = getScopedStorageKey('academic_custom_subjects_v2');
+      localStorage.setItem(storageKey, JSON.stringify(newSubjects));
     } catch (e) {
       console.error('Error saving to localStorage', e);
     }
   };
 
-  // Actualización optimista para Syllabus y EditCourse sin cerrar ni reiniciar vista
   const handleSubjectUpdated = (updatedData: Partial<AcademicSubject>) => {
     if (!activeModal) return;
     const targetName = activeModal.subject.name;
@@ -729,15 +758,13 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
     );
   };
 
-  // Rule 3: Excluir explícitamente "Diseño" (no debe renderizarse en ninguna sección)
-  const isExcluded = (name: string): boolean => {
-    return /dise[ñn]o/i.test(name);
-  };
-
-  // Filtered subjects (excluding "Diseño" + search)
+  // Recalcular días restantes dinámicamente en cada renderizado con fecha real Argentina (UTC-3)
   const visibleSubjects = useMemo(() => {
     return subjects
-      .filter((s) => !isExcluded(s.name))
+      .map((s) => ({
+        ...s,
+        exams: (s.exams || []).map((ex) => enrichExamItem(ex)),
+      }))
       .filter((s) => {
         if (!searchTerm.trim()) return true;
         const q = searchTerm.toLowerCase();
@@ -748,7 +775,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
       });
   }, [subjects, searchTerm]);
 
-  // Sync data with live API /dashboard & /api/academic/subjects (estable sin onSync cíclico)
+  // Hidratar directamente desde PostgreSQL (/api/academic/subjects + /api/exams)
   const handleSyncData = async (e?: React.MouseEvent) => {
     if (e) {
       e.preventDefault();
@@ -756,54 +783,86 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
     }
     setIsLoading(true);
     try {
-      const [dash, serverSubjects] = await Promise.all([
-        api.getDashboard().catch(() => null),
+      const [serverSubjects, serverExams] = await Promise.all([
         api.getAcademicSubjects().catch(() => null),
+        api.getExams().catch(() => null),
       ]);
 
+      const dbSubjects = Array.isArray(serverSubjects) ? serverSubjects : [];
+      const dbExams = Array.isArray(serverExams) ? serverExams : [];
+
       setSubjects((prev) => {
-        let updated = [...prev];
+        const merged: AcademicSubject[] = [];
+        const seenNames = new Set<string>();
 
-        if (Array.isArray(serverSubjects) && serverSubjects.length > 0) {
-          serverSubjects.forEach((serverSubj: any) => {
-            const index = updated.findIndex(
-              (s) =>
-                s.name.toLowerCase().includes(serverSubj.name.toLowerCase()) ||
-                serverSubj.name.toLowerCase().includes(s.name.toLowerCase())
-            );
-            const syllabusTopics: Array<{ id: number; title: string; completed: boolean }> =
-              Array.isArray(serverSubj.syllabus) ? serverSubj.syllabus : [];
-            const completedCount = syllabusTopics.filter((t: any) => t.completed).length;
+        const normalizeName = (s: string) =>
+          s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 
-            if (index >= 0) {
-              updated[index] = {
-                ...updated[index],
-                progressPerc: serverSubj.progressPerc,
-                completedTopicsCount: completedCount > 0 ? completedCount : updated[index].completedTopicsCount,
-                totalTopicsCount: syllabusTopics.length > 0 ? syllabusTopics.length : updated[index].totalTopicsCount,
-                syllabus: syllabusTopics.length > 0 ? syllabusTopics : updated[index].syllabus,
-              };
-            }
+        // 1. Hidratar materias provenientes de la base de datos
+        for (const srv of dbSubjects) {
+          const norm = normalizeName(srv.name);
+          seenNames.add(norm);
+
+          const existingLocal = prev.find((p) => normalizeName(p.name) === norm);
+          const syllabusTopics: Array<{ id: number; title: string; completed: boolean }> =
+            Array.isArray(srv.syllabus) ? srv.syllabus : existingLocal?.syllabus || [];
+          const completedCount = syllabusTopics.filter((t) => t.completed).length;
+
+          const srvExams: ExamItem[] = Array.isArray(srv.exams)
+            ? srv.exams.map((ex: any) => enrichExamItem(ex))
+            : [];
+
+          const srvSchedules: ClassSchedule[] =
+            Array.isArray(srv.schedules) && srv.schedules.length > 0
+              ? srv.schedules
+              : existingLocal?.schedules || [];
+
+          const hasOnlyFinals = srvExams.length > 0 && srvExams.every((ex) => /final/i.test(ex.title));
+
+          merged.push({
+            id: String(srv.id || existingLocal?.id || `subj-${norm}`),
+            name: String(srv.name),
+            code: existingLocal?.code || srv.name.substring(0, 3).toUpperCase(),
+            statusBadge: hasOnlyFinals && srvSchedules.length === 0 ? 'Mesa de Final' : 'En Cursada',
+            progressPerc: typeof srv.progressPerc === 'number' ? srv.progressPerc : existingLocal?.progressPerc ?? 0,
+            completedTopicsCount: syllabusTopics.length > 0 ? completedCount : existingLocal?.completedTopicsCount ?? 0,
+            totalTopicsCount: syllabusTopics.length > 0 ? syllabusTopics.length : existingLocal?.totalTopicsCount ?? 0,
+            schedules: srvSchedules,
+            exams: srvExams,
+            units: existingLocal?.units || [],
+            syllabus: syllabusTopics,
+            priorityWeight: srvExams[0]?.weight || existingLocal?.priorityWeight || 1.5,
+            color: '#E50914',
           });
         }
 
-        if (dash && Array.isArray(dash.academicProgress)) {
-          updated = updated.map((subj) => {
-            const foundProg = dash.academicProgress.find(
-              (p: any) => p.subject && p.subject.toLowerCase() === subj.name.toLowerCase().split(' ')[0]
-            );
-            if (foundProg) {
-              return {
-                ...subj,
-                progressPerc: foundProg.progressPerc,
-              };
-            }
-            return subj;
-          });
+        // 2. Garantizar que todo Exam persistente en DB tenga su tarjeta visible aunque falten meses
+        for (const ex of dbExams) {
+          const norm = normalizeName(ex.subject || '');
+          if (!norm) continue;
+          if (!seenNames.has(norm)) {
+            seenNames.add(norm);
+            const enriched = enrichExamItem(ex);
+            merged.push({
+              id: `subj-${norm}`,
+              name: ex.subject,
+              code: ex.subject.substring(0, 3).toUpperCase(),
+              statusBadge: /final/i.test(enriched.title) ? 'Mesa de Final' : 'En Cursada',
+              progressPerc: 0,
+              completedTopicsCount: 0,
+              totalTopicsCount: 0,
+              schedules: [],
+              exams: [enriched],
+              units: [],
+              syllabus: [],
+              priorityWeight: enriched.weight,
+              color: '#E50914',
+            });
+          }
         }
 
-        saveSubjects(updated);
-        return updated;
+        saveSubjects(merged);
+        return merged;
       });
     } catch (err) {
       console.warn('API sync fallback to cached state', err);
@@ -816,156 +875,38 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
     handleSyncData();
   }, []);
 
-  // Estabilizar ciclo de vida: desactivar revalidaciones agresivas en foco mientras el modal esté abierto
   useEffect(() => {
     const handleWindowFocus = () => {
-      if (activeModal) return; // revalidateOnFocus: false
+      if (activeModal) return;
     };
     window.addEventListener('focus', handleWindowFocus);
     return () => window.removeEventListener('focus', handleWindowFocus);
   }, [activeModal]);
 
-  // Safe fallback list of topics if subject has no units loaded
-  const getSyllabusUnits = (subj: AcademicSubject): SubjectUnit[] => {
-    if (subj.units && subj.units.length > 0) {
-      return subj.units;
+  const handleDeleteExam = async (examId: string) => {
+    try {
+      setDeletingExamId(examId);
+      await api.deleteExam(examId);
+      setConfirmDeleteExamId(null);
+      await handleSyncData();
+    } catch (err) {
+      console.error('Error eliminando examen:', err);
+    } finally {
+      setDeletingExamId(null);
     }
-    const nameLower = subj.name.toLowerCase();
-    if (nameLower.includes('paradigmas')) {
-      return [
-        {
-          id: 'u-fb-1',
-          unitNumber: 1,
-          title: 'Programación Funcional',
-          topics: [
-            { id: 't-fb-1', title: 'Inmutabilidad y Funciones Puras', completed: true },
-            { id: 't-fb-2', title: 'Funciones de Orden Superior & Lambdas', completed: true },
-            { id: 't-fb-3', title: 'Composición y Currying', completed: true },
-            { id: 't-fb-4', title: 'Recursión de Cola', completed: true },
-          ],
-        },
-        {
-          id: 'u-fb-2',
-          unitNumber: 2,
-          title: 'Programación Orientada a Objetos',
-          topics: [
-            { id: 't-fb-5', title: 'Polimorfismo Paramétrico & Subtipado', completed: true },
-            { id: 't-fb-6', title: 'Patrones de Diseño Comportamentales', completed: true },
-            { id: 't-fb-7', title: 'Modelos de Dominio y SOLID', completed: true },
-          ],
-        },
-        {
-          id: 'u-fb-3',
-          unitNumber: 3,
-          title: 'Programación Lógica',
-          topics: [
-            { id: 't-fb-8', title: 'Bases de Conocimiento: Hechos y Reglas', completed: true },
-            { id: 't-fb-9', title: 'Unificación y Resolución SLD', completed: true },
-            { id: 't-fb-10', title: 'Backtracking y Corte', completed: true },
-          ],
-        },
-      ];
-    }
-    if (nameLower.includes('econom')) {
-      return [
-        {
-          id: 'u-fb-11',
-          unitNumber: 1,
-          title: 'Microeconomía y Teoría de Mercados',
-          topics: [
-            { id: 't-fb-11', title: 'Oferta, Demanda y Punto de Equilibrio', completed: true },
-            { id: 't-fb-12', title: 'Elasticidad Precio e Ingreso', completed: true },
-            { id: 't-fb-13', title: 'Estructuras: Competencia Perfecta vs Monopolio', completed: true },
-          ],
-        },
-        {
-          id: 'u-fb-12',
-          unitNumber: 2,
-          title: 'Macroeconomía y Variables Agregadas',
-          topics: [
-            { id: 't-fb-14', title: 'Producto Bruto Interno (PBI)', completed: true },
-            { id: 't-fb-15', title: 'Inflación y Política Monetaria', completed: true },
-            { id: 't-fb-16', title: 'Política Fiscal y Presupuesto', completed: true },
-          ],
-        },
-        {
-          id: 'u-fb-13',
-          unitNumber: 3,
-          title: 'Costos y Evaluación de Proyectos',
-          topics: [
-            { id: 't-fb-17', title: 'Costos Marginales y Rendimientos de Escala', completed: true },
-            { id: 't-fb-18', title: 'Valor Actual Neto (VAN) y TIR', completed: true },
-            { id: 't-fb-19', title: 'Flujo de Fondos y Sensibilidad', completed: false },
-          ],
-        },
-      ];
-    }
-    return [
-      {
-        id: 'u-fb-gen-1',
-        unitNumber: 1,
-        title: 'Fundamentos y Conceptos Iniciales',
-        topics: [
-          { id: 't-fb-g1', title: 'Introducción al marco conceptual', completed: true },
-          { id: 't-fb-g2', title: 'Modelos teóricos principales', completed: false },
-        ],
-      },
-      {
-        id: 'u-fb-gen-2',
-        unitNumber: 2,
-        title: 'Casos Prácticos y Preparación de Exámenes',
-        topics: [
-          { id: 't-fb-g3', title: 'Resolución de ejercicios tipo parcial', completed: false },
-          { id: 't-fb-g4', title: 'Repaso integral y simulacro', completed: false },
-        ],
-      },
-    ];
   };
 
-  // Toggle topic completion with optimistic update and exact scroll retention
-  const handleToggleTopic = (
-    subjectName: string,
-    unitId: string,
-    topicId: string,
-    e?: React.MouseEvent
-  ) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
+  const handleDeleteSubject = async (subjectName: string) => {
+    try {
+      setDeletingSubjectName(subjectName);
+      await api.deleteAcademicSubject(subjectName);
+      setConfirmDeleteSubjectName(null);
+      await handleSyncData();
+    } catch (err) {
+      console.error('Error eliminando materia:', err);
+    } finally {
+      setDeletingSubjectName(null);
     }
-
-    const updated = subjects.map((s) => {
-      if (s.name !== subjectName) return s;
-
-      const currentUnits = getSyllabusUnits(s);
-      const newUnits = currentUnits.map((u) => {
-        if (u.id !== unitId) return u;
-        return {
-          ...u,
-          topics: u.topics.map((t) =>
-            t.id === topicId ? { ...t, completed: !t.completed } : t
-          ),
-        };
-      });
-
-      let total = 0;
-      let completed = 0;
-      newUnits.forEach((u) => {
-        total += u.topics.length;
-        completed += u.topics.filter((t) => t.completed).length;
-      });
-      const progressPerc = total > 0 ? Math.round((completed / total) * 100) : 0;
-
-      return {
-        ...s,
-        units: newUnits,
-        totalTopicsCount: total,
-        completedTopicsCount: completed,
-        progressPerc,
-      };
-    });
-
-    saveSubjects(updated);
   };
 
   // Submit "+ Nueva Materia / Final"
@@ -978,113 +919,47 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
       return;
     }
 
-    if (isExcluded(formName)) {
-      setFormFeedback('La materia "Diseño" está reservada para el siguiente ciclo lectivo.');
-      return;
-    }
-
     setFormSubmitting(true);
     setFormFeedback(null);
-
-    const examDateObj = new Date(formExamDate);
-    const today = new Date('2026-11-04T15:00:25Z');
-    const diffTime = examDateObj.getTime() - today.getTime();
-    const daysRemaining = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-
-    const newSubject: AcademicSubject = {
-      id: `subj-${Date.now()}`,
-      name: formName.trim(),
-      code: formName.trim().substring(0, 3).toUpperCase() + '-2026',
-      statusBadge: 'En Cursada',
-      progressPerc: 0,
-      completedTopicsCount: 0,
-      totalTopicsCount: 15,
-      priorityWeight: Number(formWeight),
-      color: '#E50914',
-      schedules: [
-        {
-          id: `sch-${Date.now()}`,
-          day: formScheduleDay,
-          time: formScheduleTime,
-          shift: formShift,
-        },
-      ],
-      exams: [
-        {
-          id: `exam-${Date.now()}`,
-          title: formExamType,
-          date: examDateObj.toISOString(),
-          dateFormatted: examDateObj.toLocaleDateString('es-ES', {
-            weekday: 'long',
-            day: 'numeric',
-            month: 'long',
-          }),
-          daysRemaining,
-          weight: Number(formWeight),
-          isCritical: daysRemaining <= 7,
-        },
-      ],
-      units: [
-        {
-          id: `u-${Date.now()}-1`,
-          unitNumber: 1,
-          title: 'Unidad Introductoria y Fundamentos',
-          topics: [
-            { id: `t-${Date.now()}-1`, title: 'Conceptos Clave y Definición', completed: false },
-            { id: `t-${Date.now()}-2`, title: 'Modelos Teóricos Principales', completed: false },
-            { id: `t-${Date.now()}-3`, title: 'Casos Prácticos de Aplicación', completed: false },
-          ],
-        },
-        {
-          id: `u-${Date.now()}-2`,
-          unitNumber: 2,
-          title: 'Unidad de Profundización y Métodos',
-          topics: [
-            { id: `t-${Date.now()}-4`, title: 'Técnicas de Análisis y Resolución', completed: false },
-            { id: `t-${Date.now()}-5`, title: 'Ejercicios de Examen Parcial', completed: false },
-          ],
-        },
-      ],
-    };
 
     try {
       await fetchApi('/academic/subject', {
         method: 'POST',
         body: JSON.stringify({
           name: formName.trim(),
-          scheduleDay: formScheduleDay,
-          scheduleTime: formScheduleTime,
+          scheduleDay: includeSchedule ? formScheduleDay : undefined,
+          scheduleTime: includeSchedule ? formScheduleTime : undefined,
           examType: formExamType,
-          examDate: examDateObj.toISOString(),
+          examDate: formExamDate,
           weight: Number(formWeight),
           progressPerc: 0,
         }),
-      }).catch((apiErr) => {
-        console.warn('API POST /api/academic/subject notice:', apiErr);
       });
-    } catch (err) {
-      console.warn('Fallback to reactive local state:', err);
+
+      await handleSyncData();
+      setIsNewSubjectModalOpen(false);
+      if (onCloseExternalNewSubjectModal) onCloseExternalNewSubjectModal();
+
+      setFormName('');
+      setIncludeSchedule(false);
+      setFormScheduleDay('Lunes');
+      setFormScheduleTime('08:00 - 12:00');
+      setFormShift('Mañana');
+      setFormExamType('Final Regular');
+      setFormExamDate(addDaysToDateStr(getArgentinaTodayStr(), 14));
+      setFormWeight(1.5);
+    } catch (err: any) {
+      console.error('Error al crear materia / examen:', err);
+      setFormFeedback(err.message || 'No se pudo guardar en el servidor.');
+    } finally {
+      setFormSubmitting(false);
     }
-
-    const nextSubjects = [newSubject, ...subjects];
-    saveSubjects(nextSubjects);
-
-    setFormSubmitting(false);
-    setIsNewSubjectModalOpen(false);
-    if (onCloseExternalNewSubjectModal) onCloseExternalNewSubjectModal();
-
-    setFormName('');
-    setFormScheduleDay('Lunes');
-    setFormScheduleTime('08:00 - 12:00');
-    setFormShift('Mañana');
-    setFormExamType('1.º Parcial');
-    setFormExamDate('2026-11-20');
-    setFormWeight(1.5);
   };
+
+  const currentYear = getArgentinaTodayStr().slice(0, 4);
 
   return (
     <div className="w-full bg-[#09090B] text-white min-h-screen pb-24">
-      {/* Top Header */}
       {!hideTopHeader && (
         <header className="h-16 border-b border-[#30363d] bg-[#0d1117] px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 shadow-md">
           <div className="flex items-center gap-3 min-w-0">
@@ -1101,7 +976,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
               </h2>
             </div>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#161b22] text-[#f0f6fc] border border-[#30363d] shadow-sm shrink-0">
-              Semestre 2026-2
+              Ciclo {currentYear}
             </span>
           </div>
 
@@ -1178,7 +1053,6 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
         </header>
       )}
 
-      {/* Main Content Area */}
       <main className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
         {/* Banner Hero / Context */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-[#161b22] border border-[#30363d]">
@@ -1190,19 +1064,19 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-              Seguimiento de cursadas en tiempo real, horarios protegidos y cuenta regresiva de parciales y finales globales.
+              Parciales y finales persistentes por cuenta con cuenta regresiva real en hora Argentina (UTC-3).
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="relative">
+          <div className="flex items-center gap-2 sm:gap-3 w-full md:w-auto">
+            <div className="relative flex-1 md:flex-none">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 placeholder="Filtrar materia..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 pr-3 py-1.5 text-xs bg-[#0d1117] border border-[#30363d] rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-[#E50914] transition-colors"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0d1117] border border-[#30363d] rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-[#E50914] transition-colors"
               />
             </div>
             <button
@@ -1212,7 +1086,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                 e.stopPropagation();
                 setIsNewSubjectModalOpen(true);
               }}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#E50914] hover:bg-[#c40811] text-white flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#E50914] hover:bg-[#c40811] text-white flex items-center gap-1.5 transition-all shadow-sm cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Añadir</span>
@@ -1220,23 +1094,23 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
           </div>
         </div>
 
-        {/* Tarjetas de Materias Activas (Grid de 2 columnas) */}
+        {/* Tarjetas de Materias Activas */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-[#E50914]" />
               <h3 className="text-sm font-extrabold text-white tracking-wide uppercase">
-                Materias en Cursada ({visibleSubjects.length})
+                Materias y Exámenes ({visibleSubjects.length})
               </h3>
             </div>
             <span className="text-[11px] text-zinc-400 font-mono">
-              Ciclo Lectivo Activo 2026
+              Ciclo Lectivo {currentYear} · UTC-3
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {visibleSubjects.map((subj) => {
-              return (
+          {visibleSubjects.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {visibleSubjects.map((subj) => (
                 <div
                   key={subj.id}
                   className="rounded-2xl bg-[#161b22] border border-[#30363d] p-5 sm:p-6 space-y-5 hover:border-zinc-500 transition-all duration-200 shadow-lg relative overflow-hidden group"
@@ -1244,10 +1118,10 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                   <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#E50914] via-[#f85149] to-[#E50914]/40" />
 
                   {/* Header de la Tarjeta */}
-                  <div className="flex items-start justify-between gap-3 pt-1">
-                    <div className="space-y-1 min-w-0">
+                  <div className="flex items-start justify-between gap-2.5 pt-1 flex-wrap">
+                    <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-base sm:text-lg font-black text-white tracking-tight truncate">
+                        <h4 className="text-base sm:text-lg font-black text-white tracking-tight break-words">
                           {subj.name}
                         </h4>
                         {subj.code && (
@@ -1261,13 +1135,60 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                       </p>
                     </div>
 
-                    <div className="shrink-0">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#0d281e] text-[#34d399] border border-[#10b981]/30 shadow-sm">
-                        <span className="w-2 h-2 rounded-full bg-[#10b981] animate-pulse" />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#0d281e] text-[#34d399] border border-[#10b981]/30 shadow-sm">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] animate-pulse" />
                         {subj.statusBadge}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal({ type: 'EDIT_COURSE', subject: subj })}
+                        title="Editar materia y horarios"
+                        aria-label={`Editar ${subj.name}`}
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[#21262d] transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDeleteSubjectName(
+                            confirmDeleteSubjectName === subj.name ? null : subj.name
+                          )
+                        }
+                        title="Eliminar materia"
+                        aria-label={`Eliminar ${subj.name}`}
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-950/30 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
+
+                  {confirmDeleteSubjectName === subj.name && (
+                    <div className="p-3 rounded-xl bg-red-950/30 border border-red-800/50 space-y-2 text-xs">
+                      <p className="text-red-200 font-semibold">
+                        ¿Eliminar "{subj.name}" junto con sus exámenes y cursados?
+                      </p>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSubjectName(null)}
+                          className="px-3 py-1 rounded-lg bg-zinc-800 text-zinc-300 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSubject(subj.name)}
+                          disabled={deletingSubjectName === subj.name}
+                          className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingSubjectName === subj.name ? 'Eliminando...' : 'Confirmar'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Progreso de Estudio */}
                   <div className="space-y-2 p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d]/80">
@@ -1294,89 +1215,156 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Horarios de Cursado */}
-                  <div className="space-y-2">
-                    <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-zinc-400" />
-                      Horarios de Cursado
-                    </h5>
+                  {/* Horarios de Cursado (si existen) */}
+                  {subj.schedules && subj.schedules.length > 0 && (
+                    <div className="space-y-2">
+                      <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-zinc-400" />
+                        Horarios de Cursado
+                      </h5>
 
-                    <div className="space-y-1.5">
-                      {subj.schedules.map((sch) => (
-                        <div
-                          key={sch.id}
-                          className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-xs font-mono"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white">{sch.day}:</span>
-                            <span className="text-zinc-300">{sch.time}</span>
+                      <div className="space-y-1.5">
+                        {subj.schedules.map((sch) => (
+                          <div
+                            key={sch.id}
+                            className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-xs font-mono"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-white">{sch.day}:</span>
+                              <span className="text-zinc-300">{sch.time}</span>
+                            </div>
+                            <span className="text-[10px] font-sans font-semibold px-2 py-0.5 rounded-md bg-[#161b22] text-zinc-400 border border-[#30363d]">
+                              {sch.shift}
+                            </span>
                           </div>
-                          <span className="text-[10px] font-sans font-semibold px-2 py-0.5 rounded-md bg-[#161b22] text-zinc-400 border border-[#30363d]">
-                            {sch.shift}
-                          </span>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* Próximos Exámenes */}
                   <div className="space-y-2">
-                    <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-zinc-400" />
-                      Próximos Exámenes de la Materia
-                    </h5>
-
-                    <div className="space-y-2">
-                      {subj.exams.map((exam) => {
-                        const isRed = exam.daysRemaining <= 2 || exam.isCritical;
-
-                        return (
-                          <div
-                            key={exam.id}
-                            className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all ${
-                              isRed
-                                ? 'bg-[#220d0f] border-[#E50914]/50 shadow-[0_0_14px_rgba(229,9,20,0.15)]'
-                                : 'bg-[#1e1708] border-[#d29922]/40'
-                            }`}
-                          >
-                            <div className="space-y-0.5 min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-bold text-white">
-                                  {exam.title}:
-                                </span>
-                                <span className="text-xs text-zinc-300">
-                                  {exam.dateFormatted}
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-zinc-400">
-                                Ponderación: {exam.weight.toFixed(1)}x • Enfoque prioritario
-                              </p>
-                            </div>
-
-                            <div className="shrink-0 self-start sm:self-auto">
-                              {isRed ? (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-[#E50914]/20 text-[#ff7b72] border border-[#E50914]/60 shadow-[0_0_10px_rgba(229,9,20,0.3)] animate-pulse">
-                                  <AlertCircle className="w-3.5 h-3.5 text-[#ff7b72]" />
-                                  <span>(En {exam.daysRemaining} días)</span>
-                                  <span className="text-[9px] uppercase px-1 rounded bg-[#E50914] text-white font-sans font-black">
-                                    Crítico
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-[#d29922]/15 text-[#e3b341] border border-[#d29922]/50">
-                                  <Clock className="w-3.5 h-3.5 text-[#e3b341]" />
-                                  <span>(En {exam.daysRemaining} días)</span>
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                    <div className="flex items-center justify-between">
+                      <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+                        Parciales y Finales
+                      </h5>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal({ type: 'ADD_EXAM', subject: subj })}
+                        className="text-[11px] font-bold text-[#ff7b72] hover:text-white flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Agregar fecha</span>
+                      </button>
                     </div>
+
+                    {subj.exams.length > 0 ? (
+                      <div className="space-y-2">
+                        {subj.exams.map((exam) => {
+                          const isFinished = exam.daysRemaining < 0;
+                          const isRed = !isFinished && (exam.daysRemaining <= 2 || exam.isCritical);
+
+                          return (
+                            <div
+                              key={exam.id}
+                              className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all ${
+                                isFinished
+                                  ? 'bg-[#0d1117]/70 border-[#30363d]/60 opacity-75'
+                                  : isRed
+                                  ? 'bg-[#220d0f] border-[#E50914]/50 shadow-[0_0_14px_rgba(229,9,20,0.15)]'
+                                  : 'bg-[#1e1708] border-[#d29922]/40'
+                              }`}
+                            >
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-bold text-white">
+                                    {exam.title}:
+                                  </span>
+                                  <span className="text-xs text-zinc-300 capitalize">
+                                    {exam.dateFormatted}
+                                  </span>
+                                </div>
+                                <p className="text-[10px] text-zinc-400">
+                                  Ponderación: {exam.weight.toFixed(1)}x • Persistente en DB
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto flex-wrap">
+                                {isFinished ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-zinc-800/80 text-zinc-400 border border-zinc-700">
+                                    <Check className="w-3 h-3 text-zinc-400" />
+                                    <span>{exam.countdownLabel}</span>
+                                  </span>
+                                ) : isRed ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-[#E50914]/20 text-[#ff7b72] border border-[#E50914]/60 shadow-[0_0_10px_rgba(229,9,20,0.3)]">
+                                    <AlertCircle className="w-3.5 h-3.5 text-[#ff7b72]" />
+                                    <span>{exam.countdownLabel}</span>
+                                    <span className="text-[9px] uppercase px-1 rounded bg-[#E50914] text-white font-sans font-black">
+                                      Crítico
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-[#d29922]/15 text-[#e3b341] border border-[#d29922]/50">
+                                    <Clock className="w-3.5 h-3.5 text-[#e3b341]" />
+                                    <span>{exam.countdownLabel}</span>
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveModal({ type: 'EDIT_EXAM', subject: subj, exam })
+                                  }
+                                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[#21262d] transition-colors cursor-pointer"
+                                  title="Editar examen"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+
+                                {confirmDeleteExamId === exam.id ? (
+                                  <div className="inline-flex items-center gap-1 bg-red-950/50 border border-red-800/60 rounded-lg px-2 py-0.5 text-[10px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteExam(exam.id)}
+                                      disabled={deletingExamId === exam.id}
+                                      className="text-red-300 hover:text-white font-bold cursor-pointer"
+                                    >
+                                      {deletingExamId === exam.id ? '...' : 'Borrar'}
+                                    </button>
+                                    <span className="text-zinc-600">/</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteExamId(null)}
+                                      className="text-zinc-400 hover:text-white cursor-pointer"
+                                    >
+                                      No
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteExamId(exam.id)}
+                                    className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors cursor-pointer"
+                                    title="Eliminar fecha de examen"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-[#0d1117] border border-dashed border-[#30363d] text-[11px] text-zinc-500 text-center">
+                        Sin fechas de examen cargadas. Usa "+ Agregar fecha" para registrar un parcial o final.
+                      </div>
+                    )}
                   </div>
 
-                  {/* Acciones con preventDefault y stopPropagation explícitos */}
-                  <div className="pt-2 border-t border-[#30363d] flex items-center gap-3">
+                  {/* Acciones */}
+                  <div className="pt-2 border-t border-[#30363d] flex flex-wrap sm:flex-nowrap items-center gap-2.5">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1384,7 +1372,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                         e.stopPropagation();
                         setActiveModal({ type: 'SYLLABUS', subject: subj });
                       }}
-                      className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#21262d] hover:bg-[#30363d] text-[#c9d1d9] hover:text-white border border-[#30363d] transition-all active:scale-[0.98] cursor-pointer"
+                      className="flex-1 min-w-[140px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#21262d] hover:bg-[#30363d] text-[#c9d1d9] hover:text-white border border-[#30363d] transition-all active:scale-[0.98] cursor-pointer"
                     >
                       <BookOpen className="w-3.5 h-3.5 text-[#E50914]" />
                       <span>Ver Temario / Unidades</span>
@@ -1397,71 +1385,94 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                         e.stopPropagation();
                         setActiveModal({ type: 'EDIT_COURSE', subject: subj });
                       }}
-                      className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#161b22] hover:bg-[#21262d] text-zinc-300 hover:text-white border border-[#30363d] hover:border-zinc-500 transition-all active:scale-[0.98] cursor-pointer"
+                      className="flex-1 min-w-[140px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#161b22] hover:bg-[#21262d] text-zinc-300 hover:text-white border border-[#30363d] hover:border-zinc-500 transition-all active:scale-[0.98] cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Editar Cursado</span>
+                      <span>Editar Materia</span>
                     </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="p-12 rounded-2xl bg-[#161b22] border border-dashed border-[#30363d] text-center space-y-3">
+              <GraduationCap className="w-8 h-8 text-zinc-600 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-zinc-300">No tienes materias o finales registrados</p>
+                <p className="text-xs text-zinc-500">Agrega materias o fechas de finales; se guardan permanentemente en tu cuenta hasta su fecha.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewSubjectModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#E50914] hover:bg-[#c40811] text-white text-xs font-bold transition-all shadow-sm cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ Añadir materia / final</span>
+              </button>
+            </div>
+          )}
         </section>
-
-        {/* Exclusión Notice */}
-        <div className="p-4 rounded-xl bg-[#161b22] border border-[#30363d] flex items-center justify-between text-xs text-zinc-400">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-zinc-600" />
-            <span>
-              <strong>Filtro de Cursada:</strong> Materia "Diseño" excluida deliberadamente de este ciclo hasta la apertura del próximo período lectivo.
-            </span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-400 bg-[#0d1117] px-2 py-0.5 rounded border border-[#30363d]">
-            Regla Activa
-          </span>
-        </div>
       </main>
 
-      {/* 3. Modal con React Portal (Fondo fijo desacoplado en document.body) */}
+      {/* Modal Portal: Temario / Cursado / Agregar o Editar Examen */}
       {mounted && typeof document !== 'undefined' && activeModal && createPortal(
-        <div 
+        <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-150"
           onClick={() => setActiveModal(null)}
         >
-          <div 
-            className="relative w-full max-w-lg bg-[#161b22] border border-[#30363d] rounded-2xl p-6 text-white shadow-2xl animate-in zoom-in-95 duration-150"
+          <div
+            className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#161b22] border border-[#30363d] rounded-2xl p-5 sm:p-6 text-white shadow-2xl animate-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header del Modal */}
-            <div className="flex justify-between items-center mb-4 border-b border-[#30363d] pb-3">
-              <h3 className="text-xl font-bold">
-                {activeModal.type === 'SYLLABUS' ? `Temario: ${activeModal.subject.name}` : `Editar Cursado: ${activeModal.subject.name}`}
+            <div className="flex justify-between items-center mb-4 border-b border-[#30363d] pb-3 gap-2">
+              <h3 className="text-base sm:text-lg font-bold truncate">
+                {activeModal.type === 'SYLLABUS'
+                  ? `Temario: ${activeModal.subject.name}`
+                  : activeModal.type === 'ADD_EXAM'
+                  ? `Nuevo Examen / Final: ${activeModal.subject.name}`
+                  : activeModal.type === 'EDIT_EXAM'
+                  ? `Editar Examen: ${activeModal.subject.name}`
+                  : `Editar Materia: ${activeModal.subject.name}`}
               </h3>
-              <button 
-                type="button" 
-                className="text-gray-400 hover:text-white text-xl p-1 cursor-pointer transition-colors"
+              <button
+                type="button"
+                className="text-gray-400 hover:text-white text-xl p-1 cursor-pointer transition-colors shrink-0"
                 onClick={() => setActiveModal(null)}
               >
                 ✕
               </button>
             </div>
 
-            {/* Cuerpo del Modal: Temario */}
             {activeModal.type === 'SYLLABUS' && (
-              <SyllabusContent 
-                subject={activeModal.subject} 
-                onClose={() => setActiveModal(null)} 
+              <SyllabusContent
+                subject={activeModal.subject}
+                onClose={() => setActiveModal(null)}
                 onSubjectUpdated={handleSubjectUpdated}
               />
             )}
 
-            {/* Cuerpo del Modal: Editar Cursado */}
             {activeModal.type === 'EDIT_COURSE' && (
-              <EditCourseContent 
-                subject={activeModal.subject} 
-                onClose={() => setActiveModal(null)} 
-                onSubjectUpdated={handleSubjectUpdated}
+              <EditCourseContent
+                subject={activeModal.subject}
+                onClose={() => setActiveModal(null)}
+                onSaved={handleSyncData}
+              />
+            )}
+
+            {activeModal.type === 'ADD_EXAM' && (
+              <AddExamToSubjectContent
+                subject={activeModal.subject}
+                onClose={() => setActiveModal(null)}
+                onExamAdded={handleSyncData}
+              />
+            )}
+
+            {activeModal.type === 'EDIT_EXAM' && (
+              <AddExamToSubjectContent
+                subject={activeModal.subject}
+                examToEdit={activeModal.exam}
+                onClose={() => setActiveModal(null)}
+                onExamAdded={handleSyncData}
               />
             )}
           </div>
@@ -1469,7 +1480,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
         document.body
       )}
 
-      {/* MODAL 3: + NUEVA MATERIA / FINAL */}
+      {/* MODAL: + NUEVA MATERIA / FINAL */}
       {(isNewSubjectModalOpen || externalNewSubjectModalOpen) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
@@ -1479,7 +1490,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
           }}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-[#161b22] border border-[#30363d] shadow-2xl p-6 space-y-6 text-white relative"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-[#161b22] border border-[#30363d] shadow-2xl p-5 sm:p-6 space-y-6 text-white relative"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between">
@@ -1491,7 +1502,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                   Nueva Materia / Final
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Registra una cursada académica o examen final con horarios y ponderación.
+                  Registra una cursada académica o fecha de examen final persistente en tu cuenta.
                 </p>
               </div>
 
@@ -1519,53 +1530,11 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Ej: Sistemas Operativos, Base de Datos..."
+                  placeholder="Ej: AM2, Sistemas Operativos, Base de Datos..."
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-[#E50914] transition-colors"
                 />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-zinc-300">Día de Cursado</label>
-                  <select
-                    value={formScheduleDay}
-                    onChange={(e) => setFormScheduleDay(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
-                  >
-                    <option value="Lunes">Lunes</option>
-                    <option value="Martes">Martes</option>
-                    <option value="Miércoles">Miércoles</option>
-                    <option value="Jueves">Jueves</option>
-                    <option value="Viernes">Viernes</option>
-                    <option value="Sábado">Sábado</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-zinc-300">Horario</label>
-                  <input
-                    type="text"
-                    value={formScheduleTime}
-                    onChange={(e) => setFormScheduleTime(e.target.value)}
-                    placeholder="08:00 - 12:00"
-                    className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs font-mono focus:outline-none focus:border-[#E50914]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-zinc-300">Turno</label>
-                  <select
-                    value={formShift}
-                    onChange={(e) => setFormShift(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
-                  >
-                    <option value="Mañana">Mañana</option>
-                    <option value="Tarde">Tarde</option>
-                    <option value="Noche">Noche</option>
-                  </select>
-                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1576,11 +1545,12 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                     onChange={(e) => setFormExamType(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
                   >
+                    <option value="Final Regular">Final Regular</option>
+                    <option value="Final Libre">Final Libre</option>
                     <option value="1.º Parcial">1.º Parcial</option>
                     <option value="2.º Parcial">2.º Parcial</option>
                     <option value="3.º Parcial">3.º Parcial</option>
                     <option value="Examen Global">Examen Global</option>
-                    <option value="Final Regular">Final Regular</option>
                   </select>
                 </div>
 
@@ -1591,9 +1561,66 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                     required
                     value={formExamDate}
                     onChange={(e) => setFormExamDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs font-mono focus:outline-none focus:border-[#E50914]"
+                    className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-[#30363d] text-white text-xs font-mono focus:outline-none focus:border-[#E50914] [color-scheme:dark]"
                   />
                 </div>
+              </div>
+
+              {/* Checkbox opcional de cursado semanal */}
+              <div className="space-y-3 p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d]">
+                <label className="flex items-center gap-2 text-xs font-semibold text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeSchedule}
+                    onChange={(e) => setIncludeSchedule(e.target.checked)}
+                    className="rounded border-zinc-600 accent-[#E50914] w-4 h-4 cursor-pointer"
+                  />
+                  <span>También estoy cursando esta materia (agregar horario semanal)</span>
+                </label>
+
+                {includeSchedule && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-zinc-400">Día de Cursado</label>
+                      <select
+                        value={formScheduleDay}
+                        onChange={(e) => setFormScheduleDay(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#161b22] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
+                      >
+                        <option value="Lunes">Lunes</option>
+                        <option value="Martes">Martes</option>
+                        <option value="Miércoles">Miércoles</option>
+                        <option value="Jueves">Jueves</option>
+                        <option value="Viernes">Viernes</option>
+                        <option value="Sábado">Sábado</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-zinc-400">Horario</label>
+                      <input
+                        type="text"
+                        value={formScheduleTime}
+                        onChange={(e) => setFormScheduleTime(e.target.value)}
+                        placeholder="08:00 - 12:00"
+                        className="w-full px-3 py-2 rounded-xl bg-[#161b22] border border-[#30363d] text-white text-xs font-mono focus:outline-none focus:border-[#E50914]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-zinc-400">Turno</label>
+                      <select
+                        value={formShift}
+                        onChange={(e) => setFormShift(e.target.value as any)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#161b22] border border-[#30363d] text-white text-xs focus:outline-none focus:border-[#E50914]"
+                      >
+                        <option value="Mañana">Mañana</option>
+                        <option value="Tarde">Tarde</option>
+                        <option value="Noche">Noche</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 p-3.5 rounded-xl bg-[#0d1117] border border-[#30363d]">
@@ -1645,7 +1672,7 @@ export const AcademicoPage: React.FC<AcademicoPageProps> = ({
                   ) : (
                     <>
                       <Check className="w-4 h-4" />
-                      <span>Guardar Materia</span>
+                      <span>Guardar Materia / Final</span>
                     </>
                   )}
                 </button>

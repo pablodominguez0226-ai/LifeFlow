@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { PrismaClient, PaymentMethod, PaymentStatus, PlanTier, Role } from '@prisma/client';
-import { AuthenticatedRequest } from '../middlewares/auth.middleware';
+import { AuthenticatedRequest } from '../middlewares/authMiddleware';
 
 const prisma = new PrismaClient();
 
@@ -55,6 +55,20 @@ export async function submitPaymentReceipt(req: AuthenticatedRequest, res: Respo
   }
 }
 
+// 2.b El usuario consulta sus propios comprobantes
+export async function getMyPayments(req: AuthenticatedRequest, res: Response) {
+  try {
+    const userId = req.user!.id;
+    const payments = await prisma.manualPayment.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' }
+    });
+    return res.status(200).json(payments);
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+}
+
 // 3. ADMIN: Listar todos los comprobantes y estados de usuarios
 export async function getAdminPayments(req: AuthenticatedRequest, res: Response) {
   try {
@@ -84,7 +98,7 @@ export async function approvePayment(req: AuthenticatedRequest, res: Response) {
       return res.status(403).json({ error: 'Acceso denegado' });
     }
 
-    const { paymentId } = req.params;
+    const paymentId = String(req.params.paymentId);
     const payment = await prisma.manualPayment.findUnique({ where: { id: paymentId } });
     if (!payment) return res.status(404).json({ error: 'Pago no encontrado' });
 
@@ -115,7 +129,7 @@ export async function toggleUserPlan(req: AuthenticatedRequest, res: Response) {
       return res.status(403).json({ error: 'Acceso denegado' });
     }
 
-    const { userId } = req.params;
+    const userId = String(req.params.userId);
     const { action } = req.body;
 
     if (action === 'REVOKE') {

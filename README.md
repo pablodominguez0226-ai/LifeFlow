@@ -859,8 +859,21 @@ Para familiarizarte modificando el código real:
 - [x] **Fase 6**: Monitoreo de entrenamiento (Gym 4x, Deportes), sueño y racha de hábitos.
 - [x] **Fase 7**: Métrica maestra de *Cumplimiento Sostenible*.
 - [x] **Fase 8**: Rediseño visual definitivo en estética Dark / Red de alto contraste y calibración de la fuente de verdad horaria.
-- [ ] **Fase 9 (Futura)**: Exportador/Sincronizador `.ics` para Google Calendar.
-- [ ] **Fase 10 (Futura)**: Modo Offline PWA (Progressive Web App) para acceso móvil directo.
+- [x] **Fase 9**: AI Onboarding Wizard (`AiOnboardingWizard.tsx`, `aiOnboarding.controller.ts`), autenticación JWT + Google OAuth y configuración guiada de workspace.
+- [x] **Fase 10**: Módulo de Finanzas y Cartera (`finance.controller.ts`, `portfolio.controller.ts`, `pages/cartera/`): seguimiento de activos con rendimiento (crypto, bancos, inversiones), cuentas reales, cuentas de fondeo (prop firms) y bitácora de trades.
+- [x] **Fase 11**: Módulo de Libros y Lectura (`books.controller.ts`, `pages/lectura/`), Módulos Personalizados (`customModules.controller.ts`, `components/custom-modules/`) y Reglas Recurrentes + Planificador Dominical (`RecurringRulesModal.tsx`, `SundayPlannerWizardModal.tsx`, `GuidedDayByDayPlanner.tsx`).
+- [x] **Fase 12**: Suite de tests con Vitest (`server/tests/argentinaAndFinance.test.ts`, `server/tests/habitsAndDates.test.ts`) para validaciones de zona horaria Argentina (UTC-3), finanzas, hábitos y lectura.
+
+---
+
+## 30. Módulos Recientes (Arquitectura Actualizada)
+
+- **AI Onboarding Wizard (`client/src/components/AiOnboardingWizard.tsx`, `server/src/controllers/aiOnboarding.controller.ts`)**: Asistente de incorporación con soporte para Gemini (`@google/generative-ai`) y OpenAI (`openai`) o modo gratuito guiado, que activa módulos y sugiere hábitos, tareas y bloques semanales iniciales.
+- **Finance & Portfolio Tracking (`server/src/controllers/finance.controller.ts`, `server/src/controllers/portfolio.controller.ts`, `client/src/pages/cartera/`)**: Gestión unificada de activos financieros (`CRYPTO`, `BANK`, `WALLET`, `INVESTMENT`), rendimientos (`STAKING`, `FCI_RENDIMIENTO`, `FLEXIBLE`), cuentas `REAL` vs. `PROP_FIRM` y registro de operaciones (`LONG`/`SHORT`).
+- **Books & Reading Tracker (`server/src/controllers/books.controller.ts`, `client/src/pages/lectura/`)**: Seguimiento de libros activos, meta diaria en minutos/páginas y reinicio diario normalizado al huso horario de Argentina (UTC-3).
+- **Custom Modules (`server/src/controllers/customModules.controller.ts`, `client/src/components/custom-modules/`)**: Creación dinámica de módulos e ítems personalizados adaptados al flujo de cada usuario.
+- **Recurring Rules & Guided Planners (`client/src/components/planning/RecurringRulesModal.tsx`, `SundayPlannerWizardModal.tsx`, `GuidedDayByDayPlanner.tsx`, `WeeklyPlannerWizardModal.tsx`)**: Reglas recurrentes y ritual dominical con integración Telegram (`telegram.service.ts`) y sincronización de calendario.
+- **Test Suite (`server/tests/`)**: Pruebas unitarias con Vitest (`npm --workspace=server test`) cubriendo utilidades de fecha en Argentina (`argentinaDate.ts`, `date.util.ts`), finanzas/cartera, hábitos y serialización diaria de libros.
 
 ---
 

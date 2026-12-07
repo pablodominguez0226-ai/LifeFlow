@@ -4,6 +4,7 @@ import { Logo } from './common/Logo';
 
 interface HeaderProps {
   currentTab: string;
+  isAcademic?: boolean;
   onOpenDailyPlanner: () => void;
   onOpenWeeklyGenerator: () => void;
   onOpenNewActivity: () => void;
@@ -14,6 +15,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
+  isAcademic = false,
   onOpenDailyPlanner,
   onOpenWeeklyGenerator,
   onOpenNewActivity,
@@ -33,6 +35,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Lectura';
       case 'calendar':
         return 'Calendario';
+      case 'cartera':
+        return 'Cartera, Inversiones & Trading';
       case 'sports':
         return 'Entrenamiento & Rendimiento';
       case 'stats':
@@ -57,7 +61,7 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
         <span className="hidden md:inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-[#18181B] text-zinc-400 border border-[#27272A]">
-          Semestre 2026-2
+          {isAcademic ? 'Semestre Activo' : 'Workspace'}
         </span>
       </div>
 

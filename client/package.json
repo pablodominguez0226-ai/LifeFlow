@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "icons": "node generate-icons.js",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "start": "vite preview"
   },
   "dependencies": {
     "clsx": "^2.1.1",

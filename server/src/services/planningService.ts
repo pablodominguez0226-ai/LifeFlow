@@ -205,7 +205,7 @@ export class PlanningService {
         secondBlock: {
           title: 'Sesión de estudio / Trabajo profundo',
           description: 'Foco cognitivo alto una vez activada la corteza prefrontal',
-          suggestedSubject: topExam ? `${topExam.subjectName} (${topExam.title})` : 'Diseño de Sistemas / Paradigmas',
+          suggestedSubject: topExam ? `${topExam.subjectName} (${topExam.title})` : 'Estudio General',
         },
       },
     };

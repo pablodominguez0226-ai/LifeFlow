@@ -48,6 +48,7 @@ export class AuthController {
           passwordHash,
           role: Role.USER,
           plan: PlanTier.FREE,
+          hasCompletedOnboarding: false,
         },
         select: {
           id: true,
@@ -55,6 +56,10 @@ export class AuthController {
           name: true,
           role: true,
           plan: true,
+          hasCompletedOnboarding: true,
+          workDescription: true,
+          hobbies: true,
+          enabledModules: true,
           createdAt: true,
         },
       });
@@ -124,6 +129,10 @@ export class AuthController {
           name: user.name,
           role: user.role,
           plan: user.plan,
+          hasCompletedOnboarding: user.hasCompletedOnboarding,
+          workDescription: user.workDescription,
+          hobbies: user.hobbies,
+          enabledModules: user.enabledModules,
           subscription: user.subscription,
         },
       });
@@ -217,6 +226,7 @@ export class AuthController {
             googleId: googleId || null,
             role: Role.USER,
             plan: PlanTier.FREE,
+            hasCompletedOnboarding: false,
           },
           include: { subscription: true },
         });
@@ -235,6 +245,10 @@ export class AuthController {
           name: user.name,
           role: user.role,
           plan: user.plan,
+          hasCompletedOnboarding: user.hasCompletedOnboarding,
+          workDescription: user.workDescription,
+          hobbies: user.hobbies,
+          enabledModules: user.enabledModules,
           subscription: user.subscription,
         },
       });
@@ -269,14 +283,111 @@ export class AuthController {
           name: user.name,
           role: user.role,
           plan: user.plan,
+          hasCompletedOnboarding: user.hasCompletedOnboarding,
+          workDescription: user.workDescription,
+          hobbies: user.hobbies,
+          enabledModules: user.enabledModules,
+          telegramChatId: user.telegramChatId,
+          subscription: user.subscription,
+          createdAt: user.createdAt,
+        },
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        plan: user.plan,
+        hasCompletedOnboarding: user.hasCompletedOnboarding,
+        workDescription: user.workDescription,
+        hobbies: user.hobbies,
+        enabledModules: user.enabledModules,
+      });
+    } catch (error: any) {
+      console.error('Error en me:', error);
+      return res.status(500).json({ error: error.message || 'Error al obtener perfil' });
+    }
+  }
+
+  /**
+   * PATCH /api/auth/onboarding
+   * Completa el onboarding para el usuario actual.
+   * Todos los usuarios inician con 0 registros para garantizar aislamiento estricto.
+   */
+  public static async completeOnboarding(req: AuthenticatedRequest, res: Response) {
+    try {
+      const userId = req.userId || req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
+
+      const user = await prisma.user.update({
+        where: { id: userId },
+        data: { hasCompletedOnboarding: true },
+        include: { subscription: true },
+      });
+
+      return res.json({
+        success: true,
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          role: user.role,
+          plan: user.plan,
+          hasCompletedOnboarding: user.hasCompletedOnboarding,
+          workDescription: user.workDescription,
+          hobbies: user.hobbies,
+          enabledModules: user.enabledModules,
           telegramChatId: user.telegramChatId,
           subscription: user.subscription,
           createdAt: user.createdAt,
         },
       });
     } catch (error: any) {
-      console.error('Error en me:', error);
-      return res.status(500).json({ error: error.message || 'Error al obtener perfil' });
+      console.error('Error en completeOnboarding:', error);
+      return res.status(500).json({ error: error.message || 'Error al completar onboarding' });
+    }
+  }
+
+  /**
+   * POST /api/auth/reset-onboarding
+   * Reinicia hasCompletedOnboarding a false para relanzar la configuración inicial
+   */
+  public static async resetOnboarding(req: AuthenticatedRequest, res: Response) {
+    try {
+      const userId = req.userId || req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
+
+      const user = await prisma.user.update({
+        where: { id: userId },
+        data: {
+          hasCompletedOnboarding: false,
+          enabledModules: '[]',
+        },
+        include: { subscription: true },
+      });
+
+      return res.json({
+        success: true,
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          role: user.role,
+          plan: user.plan,
+          hasCompletedOnboarding: user.hasCompletedOnboarding,
+          workDescription: user.workDescription,
+          hobbies: user.hobbies,
+          enabledModules: user.enabledModules,
+          telegramChatId: user.telegramChatId,
+          subscription: user.subscription,
+          createdAt: user.createdAt,
+        },
+      });
+    } catch (error: any) {
+      console.error('Error en resetOnboarding:', error);
+      return res.status(500).json({ error: error.message || 'Error al reiniciar onboarding' });
     }
   }
 }

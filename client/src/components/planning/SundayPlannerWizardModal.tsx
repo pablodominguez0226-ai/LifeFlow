@@ -1,5 +1,6 @@
-import { WeeklyPlannerWizardModal } from './WeeklyPlannerWizardModal';
+import { GuidedDayByDayPlanner } from './GuidedDayByDayPlanner';
 
-export { WeeklyPlannerWizardModal };
-export { WeeklyPlannerWizardModal as SundayPlannerWizardModal };
-export default WeeklyPlannerWizardModal;
+export { GuidedDayByDayPlanner };
+export { GuidedDayByDayPlanner as WeeklyPlannerWizardModal };
+export { GuidedDayByDayPlanner as SundayPlannerWizardModal };
+export default GuidedDayByDayPlanner;

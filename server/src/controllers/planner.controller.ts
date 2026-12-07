@@ -2,218 +2,178 @@ import { Request, Response } from 'express';
 import { prisma } from '../db';
 import { Category, SlotStatus } from '@prisma/client';
 import { SchedulerService } from '../services/scheduler.service';
-import { differenceInCalendarDays } from 'date-fns';
+import { AuthenticatedRequest } from '../middlewares/authMiddleware';
+import { normalizeCategory } from '../routes/lifeflow.routes';
+import {
+  getArgentinaParts,
+  getArgentinaDateStr,
+  getArgentinaDbDate,
+  addDaysToDateStr,
+  dateStrToDbDate,
+  extractCalendarDateStr,
+  getArgentinaStartOfDayFromStr,
+  getArgentinaStartOfDay,
+  getArgentinaEndOfDay,
+  buildArgentinaDateTime,
+  getArgentinaWeekMondayStr,
+  getArgentinaDiffDays,
+} from '../utils/argentinaDate';
+
+async function buildSundayRitualStatus(userId: string, now: Date = new Date()) {
+  const argNow = getArgentinaParts(now);
+  const nextMondayStr = getArgentinaWeekMondayStr(now, true);
+  const nextMondayStart = getArgentinaStartOfDayFromStr(nextMondayStr);
+  const nextMondayEnd = getArgentinaStartOfDayFromStr(addDaysToDateStr(nextMondayStr, 7));
+
+  const nextWeekSlotsCount = await prisma.plannedSlot.count({
+    where: {
+      userId,
+      start: { gte: nextMondayStart, lt: nextMondayEnd },
+    },
+  });
+
+  const hasNextWeekConfirmed = nextWeekSlotsCount > 0;
+  const isSunday = argNow.dayOfWeek === 0;
+  const isSundayEvening = isSunday && argNow.hour >= 20;
+
+  return {
+    isSunday,
+    isSundayEvening,
+    shouldShowBanner: isSundayEvening && !hasNextWeekConfirmed,
+    hasNextWeekConfirmed,
+    nextMondayStr,
+    currentDateArt: argNow.dateStr,
+    currentHourArt: argNow.hour,
+  };
+}
 
 export class PlannerController {
   /**
-   * Helper para asegurar que existan datos iniciales en la base de datos
-   * (Rutinas Fijas, Exámenes y Progreso Académico).
-   */
-  private static async ensureInitialSeed() {
-    const routineCount = await prisma.fixedRoutine.count();
-    if (routineCount === 0) {
-      // Días: 1=Lunes, 2=Martes, 3=Miércoles, 4=Jueves, 5=Viernes, 6=Sábado, 0=Domingo
-      const defaultRoutines = [];
-      for (let day = 0; day <= 6; day++) {
-        defaultRoutines.push(
-          { title: 'Despertar 07:00 AM', category: Category.REST, dayOfWeek: day, startTime: '07:00', endTime: '07:30', isFlexible: false },
-          { title: 'Operar Trading NYSE', category: Category.TRADING, dayOfWeek: day, startTime: '10:00', endTime: '11:30', isFlexible: false }
-        );
-        // De lunes a viernes: cursado
-        if (day >= 1 && day <= 5) {
-          defaultRoutines.push({
-            title: 'Cursado Facultad',
-            category: Category.ACADEMIC_CLASS,
-            dayOfWeek: day,
-            startTime: '14:00',
-            endTime: '17:30',
-            isFlexible: false,
-          });
-        }
-        // Gimnasio: Lunes (1), Martes (2), Jueves (4), Viernes (5)
-        if ([1, 2, 4, 5].includes(day)) {
-          defaultRoutines.push({
-            title: 'Gimnasio',
-            category: Category.GYM,
-            dayOfWeek: day,
-            startTime: '15:00',
-            endTime: '17:00',
-            isFlexible: true,
-          });
-        }
-        // Correr: Miércoles (3), Sábado (6), Domingo (0)
-        if ([3, 6, 0].includes(day)) {
-          defaultRoutines.push({
-            title: 'Salir a Correr',
-            category: Category.GYM,
-            dayOfWeek: day,
-            startTime: day === 3 ? '18:00' : '09:00',
-            endTime: day === 3 ? '19:00' : '10:00',
-            isFlexible: false,
-          });
-        }
-      }
-      await prisma.fixedRoutine.createMany({ data: defaultRoutines });
-    }
-
-    const examCount = await prisma.exam.count();
-    if (examCount === 0) {
-      const now = new Date();
-      await prisma.exam.createMany({
-        data: [
-          { subject: 'Paradigmas de Programación', type: '1.º Parcial', date: new Date(now.getTime() + 6 * 24 * 60 * 60 * 1000), weight: 1.5 },
-          { subject: 'Sistemas Operativos', type: '1.º Parcial', date: new Date(now.getTime() + 18 * 24 * 60 * 60 * 1000), weight: 1.2 },
-          { subject: 'Diseño de Sistemas', type: '2.º Parcial', date: new Date(now.getTime() + 32 * 24 * 60 * 60 * 1000), weight: 1.0 },
-          { subject: 'Investigación Operativa', type: 'Final Global', date: new Date(now.getTime() + 50 * 24 * 60 * 60 * 1000), weight: 1.0 },
-        ],
-      });
-    }
-
-    const progressCount = await prisma.academicProgress.count();
-    if (progressCount === 0) {
-      await prisma.academicProgress.createMany({
-        data: [
-          { subject: 'Paradigmas de Programación', progressPerc: 65 },
-          { subject: 'Sistemas Operativos', progressPerc: 40 },
-          { subject: 'Diseño de Sistemas', progressPerc: 80 },
-          { subject: 'Investigación Operativa', progressPerc: 25 },
-        ],
-      });
-    }
-  }
-
-  /**
    * GET /api/planner/pre-check
    * Retorna datos de pre-auditoría para el Asistente Interactivo de Planificación Semanal:
-   * a) Exámenes de la semana y próximos 35 días con días restantes.
+   * a) Exámenes futuros persistentes (sin límite arbitrario) con días restantes en UTC-3.
    * b) Rutinas fijas activas (cursados, gym, running, trading, bots/ia).
+   * c) Estado del Ritual Dominical (domingo >= 20:00).
    */
   public static async getPreCheck(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
-
-      let monday: Date;
-      if (typeof req.query.startDate === 'string' && req.query.startDate.trim()) {
-        const parts = req.query.startDate.split('-').map(Number);
-        if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-          monday = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
-        } else {
-          monday = new Date(req.query.startDate);
-          monday.setHours(0, 0, 0, 0);
-        }
-      } else {
-        const now = new Date();
-        const day = now.getDay();
-        const diff = day === 0 ? -6 : 1 - day;
-        monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff, 0, 0, 0, 0);
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
       }
 
-      const weekEnd = new Date(monday.getTime() + 7 * 24 * 60 * 60 * 1000);
       const now = new Date();
+      const mondayStr =
+        typeof req.query.startDate === 'string' && req.query.startDate.trim()
+          ? extractCalendarDateStr(req.query.startDate)
+          : getArgentinaWeekMondayStr(now, false);
 
-      // a) Exámenes de la base de datos
+      const monday = getArgentinaStartOfDayFromStr(mondayStr);
+      const weekEnd = getArgentinaStartOfDayFromStr(addDaysToDateStr(mondayStr, 7));
+
+      // Leer módulos activos del usuario
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { enabledModules: true },
+      });
+      let activeModules: string[] = ['HABITS', 'TASKS', 'PLANNER'];
+      try {
+        if (user?.enabledModules) {
+          activeModules = typeof user.enabledModules === 'string'
+            ? JSON.parse(user.enabledModules)
+            : user.enabledModules;
+        }
+      } catch (e) {}
+      const hasAcademic = activeModules.includes('ACADEMIC');
+      const hasWork = activeModules.includes('WORK') || activeModules.includes('PROJECTS');
+
+      // a) Exámenes de la base de datos por userId (cargar todos los futuros aunque falten meses)
       const allExams = await prisma.exam.findMany({
+        where: { userId },
         orderBy: { date: 'asc' },
       });
 
-      const examsThisWeek = allExams
-        .filter((e) => {
-          const d = new Date(e.date);
-          return d >= monday && d < weekEnd;
-        })
-        .map((e) => ({
-          id: e.id,
-          subject: e.subject,
-          type: e.type,
-          date: e.date,
-          weight: e.weight,
-          daysRemaining: differenceInCalendarDays(new Date(e.date), now),
-        }));
+      const enrichedExams = allExams.map((e) => ({
+        id: e.id,
+        subject: e.subject,
+        type: e.type,
+        date: e.date,
+        dateStr: extractCalendarDateStr(e.date),
+        weight: e.weight,
+        daysRemaining: getArgentinaDiffDays(e.date, now),
+      }));
 
-      const upcomingExams35Days = allExams
-        .map((e) => ({
-          id: e.id,
-          subject: e.subject,
-          type: e.type,
-          date: e.date,
-          weight: e.weight,
-          daysRemaining: differenceInCalendarDays(new Date(e.date), now),
-        }))
-        .filter((e) => e.daysRemaining >= 0 && e.daysRemaining <= 35);
-
-      // b) Rutinas fijas activas
-      const routines = await prisma.fixedRoutine.findMany({
-        orderBy: { startTime: 'asc' },
+      const examsThisWeek = enrichedExams.filter((e) => {
+        const d = new Date(e.date);
+        return d >= monday && d < weekEnd;
       });
 
-      const lunClass = routines.find(
-        (r) =>
-          r.dayOfWeek === 1 &&
-          (r.category === Category.ACADEMIC_CLASS ||
-            r.title.toLowerCase().includes('facultad') ||
-            r.title.toLowerCase().includes('paradigmas'))
-      );
-      const jueClass = routines.find(
-        (r) =>
-          r.dayOfWeek === 4 &&
-          (r.category === Category.ACADEMIC_CLASS ||
-            r.title.toLowerCase().includes('facultad') ||
-            r.title.toLowerCase().includes('noche'))
-      );
-      const vieClass = routines.find(
-        (r) =>
-          r.dayOfWeek === 5 &&
-          (r.category === Category.ACADEMIC_CLASS || r.title.toLowerCase().includes('facultad'))
-      );
+      const upcomingExams = enrichedExams.filter((e) => e.daysRemaining >= 0);
+      const upcomingExams35Days = upcomingExams.filter((e) => e.daysRemaining <= 35);
 
-      const defaultClasses = [
-        {
-          id: lunClass ? lunClass.id : 'class-lun',
-          day: 'Lunes',
-          time: lunClass ? `${lunClass.startTime} - ${lunClass.endTime}` : '08:00 - 12:00',
-          subject: 'Paradigmas',
-          active: true,
-        },
-        {
-          id: jueClass ? jueClass.id : 'class-jue',
-          day: 'Jueves',
-          time: jueClass ? `${jueClass.startTime} - ${jueClass.endTime}` : '19:30 - 22:30',
-          subject: 'Cursado Noche',
-          active: true,
-        },
-        {
-          id: vieClass ? vieClass.id : 'class-vie',
-          day: 'Viernes',
-          time: vieClass ? `${vieClass.startTime} - ${vieClass.endTime}` : '08:00 - 12:00',
-          subject: 'Facultad / Parcial',
-          active: true,
-        },
-      ];
+      // b) Rutinas fijas activas del usuario
+      const routines = await prisma.fixedRoutine.findMany({
+        where: { userId },
+        orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }],
+      });
+
+      // c) Definiciones de hábitos del usuario
+      const habitDefinitions = await prisma.habitDefinition.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      // d) Tareas pendientes para foco de trabajo / proyectos
+      const pendingTasks = hasWork
+        ? await prisma.projectTask.findMany({
+            where: { userId, status: { not: 'DONE' } },
+            orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
+          })
+        : [];
+
+      const defaultClasses = routines
+        .filter((r) => r.category === Category.ACADEMIC || r.title.toLowerCase().includes('cursad'))
+        .map((r) => {
+          const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+          return {
+            id: r.id,
+            day: dayNames[r.dayOfWeek] || 'Lunes',
+            dayOfWeek: r.dayOfWeek,
+            time: `${r.startTime} - ${r.endTime}`,
+            startTime: r.startTime,
+            endTime: r.endTime,
+            subject: r.title.replace(/^Cursado:\s*/i, ''),
+            title: r.title,
+            category: r.category,
+            active: true,
+          };
+        });
 
       const gymRoutines = routines.filter(
-        (r) => r.category === Category.GYM && !r.title.toLowerCase().includes('correr')
+        (r) => r.category === Category.FITNESS && !r.title.toLowerCase().includes('correr')
       );
-      const rawGymDays =
-        gymRoutines.length > 0
-          ? Array.from(new Set(gymRoutines.map((r) => r.dayOfWeek))).sort((a, b) => a - b)
-          : [1, 2, 4, 5];
-      // Regla estricta: Gimnasio nunca en Miércoles (3)
-      const gymDays = rawGymDays.filter((d) => d !== 3);
-
+      const gymDays = Array.from(new Set(gymRoutines.map((r) => r.dayOfWeek))).sort((a, b) => a - b);
       const runningRoutines = routines.filter((r) => r.title.toLowerCase().includes('correr'));
-      const rawRunningDays =
-        runningRoutines.length > 0
-          ? Array.from(new Set(runningRoutines.map((r) => r.dayOfWeek)))
-          : [3, 6, 0];
-      const runningDays = Array.from(new Set([...rawRunningDays, 3])).sort((a, b) => a - b);
+      const runningDays = Array.from(new Set(runningRoutines.map((r) => r.dayOfWeek))).sort((a, b) => a - b);
+
+      const sundayRitual = await buildSundayRitualStatus(userId, now);
 
       return res.json({
-        startDate: monday.toISOString().split('T')[0],
+        startDate: mondayStr,
+        enabledModules: activeModules,
+        hasAcademic,
+        hasWork,
         examsThisWeek,
+        upcomingExams,
         upcomingExams35Days,
+        fixedRoutines: routines,
+        habitDefinitions,
+        pendingTasks,
         defaultClasses,
         gymDays,
         runningDays,
+        sundayRitual,
       });
     } catch (error: any) {
       console.error('Error in getPreCheck:', error);
@@ -227,31 +187,38 @@ export class PlannerController {
    */
   public static async getWeeklySummary(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
 
       const now = new Date();
       const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-      // 1. Obtener el plan activo o slots de los últimos 7 días
+      // 1. Obtener slots del usuario
       const activePlan = await prisma.weeklyPlan.findFirst({
         where: { isActive: true },
         include: {
-          slots: true,
+          slots: {
+            where: { userId },
+          },
         },
       });
 
       const slots = activePlan ? activePlan.slots : await prisma.plannedSlot.findMany({
         where: {
+          userId,
           start: { gte: sevenDaysAgo },
         },
       });
 
-      // Calcular horas planificadas vs reales de STUDY_DEEP
+      // Calcular horas planificadas vs reales de ACADEMIC
       let plannedMinutes = 0;
       let completedMinutes = 0;
 
       for (const slot of slots) {
-        if (slot.category === Category.STUDY_DEEP) {
+        if (slot.category === Category.ACADEMIC) {
           const duration = Math.round((new Date(slot.end).getTime() - new Date(slot.start).getTime()) / (1000 * 60));
           plannedMinutes += duration;
           if (slot.status === SlotStatus.COMPLETED) {
@@ -264,26 +231,21 @@ export class PlannerController {
       const completedStudyHours = Number((completedMinutes / 60).toFixed(1));
       const studyHoursRatio = plannedStudyHours > 0 ? Number((completedStudyHours / plannedStudyHours).toFixed(2)) : 0;
 
-      // 2. Ratio de hábitos en los últimos 7 días
-      // 4 hábitos diarios esperados: wake_up_7am, trading_10am, reading, gym -> 28 registros esperados en 7 días
-      const sevenDaysDateOnly = new Date(Date.UTC(
-        sevenDaysAgo.getUTCFullYear(),
-        sevenDaysAgo.getUTCMonth(),
-        sevenDaysAgo.getUTCDate()
-      ));
+      // 2. Ratio de hábitos en los últimos 7 días (normalizado a Argentina UTC-3)
+      const sevenDaysDateOnly = dateStrToDbDate(addDaysToDateStr(getArgentinaDateStr(now), -7));
 
       const habitLogs = await prisma.habitLog.findMany({
         where: {
+          userId,
           date: { gte: sevenDaysDateOnly },
           completed: true,
         },
       });
 
       const habitsCompleted = habitLogs.length;
-      const expectedHabits = 28; // 4 hábitos * 7 días
+      const expectedHabits = 28;
       const consistencyRate = Math.min(100, Math.round((habitsCompleted / expectedHabits) * 100));
 
-      // 3. Veredicto (Excelente, Regular, Crítico)
       let verdict = 'Regular';
       if (consistencyRate >= 75 && (studyHoursRatio >= 0.7 || plannedStudyHours === 0)) {
         verdict = 'Excelente';
@@ -306,53 +268,351 @@ export class PlannerController {
   }
 
   /**
+   * POST /api/planner/save-guided-week
+   * Guarda de forma guiada los bloques de la semana definidos día a día por el usuario,
+   * reemplazando los PlannedSlot actuales y sincronizando los módulos correspondientes.
+   */
+  public static async saveGuidedWeek(req: Request, res: Response) {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
+
+      const { blocks, startDate } = req.body || {};
+      if (!Array.isArray(blocks)) {
+        return res.status(400).json({ error: 'blocks debe ser un arreglo de bloques' });
+      }
+
+      const now = new Date();
+      // Calcular fecha de inicio de semana (Lunes en America/Argentina/Mendoza)
+      const mondayStr =
+        typeof startDate === 'string' && startDate.trim()
+          ? extractCalendarDateStr(startDate)
+          : getArgentinaWeekMondayStr(now, false);
+
+      const planStart = getArgentinaStartOfDayFromStr(mondayStr);
+      const planEnd = getArgentinaStartOfDayFromStr(addDaysToDateStr(mondayStr, 7));
+
+      const result = await prisma.$transaction(async (tx) => {
+        // 1. Obtener o crear weeklyPlan para la semana seleccionada y mantenerlo activo
+        let weeklyPlan = await tx.weeklyPlan.findFirst({
+          where: {
+            startDate: { gte: planStart, lt: planEnd },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!weeklyPlan) {
+          weeklyPlan = await tx.weeklyPlan.create({
+            data: {
+              startDate: planStart,
+              endDate: planEnd,
+              isActive: true,
+            },
+          });
+        } else if (!weeklyPlan.isActive) {
+          weeklyPlan = await tx.weeklyPlan.update({
+            where: { id: weeklyPlan.id },
+            data: { isActive: true },
+          });
+        }
+
+        // Reemplazar los PlannedSlot de la semana seleccionada del userId
+        await tx.plannedSlot.deleteMany({
+          where: {
+            userId,
+            start: { gte: planStart, lt: planEnd },
+          },
+        });
+
+        // Cargar usuario para gestionar enabledModules
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          select: { enabledModules: true },
+        });
+
+        const modulesSet = new Set<string>(['HABITS', 'TASKS', 'PLANNER']);
+        if (user?.enabledModules) {
+          try {
+            const parsed = typeof user.enabledModules === 'string'
+              ? JSON.parse(user.enabledModules)
+              : user.enabledModules;
+            if (Array.isArray(parsed)) parsed.forEach((m) => modulesSet.add(String(m)));
+          } catch {}
+        }
+
+        const createdItems = {
+          habits: [] as string[],
+          tasks: [] as string[],
+          subjects: [] as string[],
+          routines: [] as string[],
+        };
+
+        const insertedSlots: any[] = [];
+
+        // 2. Procesar cada bloque recibido
+        for (const b of blocks) {
+          if (!b.title || !b.startTime || !b.endTime) continue;
+          const dayOfWeek = typeof b.dayOfWeek === 'number' ? b.dayOfWeek : 1;
+          const dayOffset = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+          const blockDateStr = addDaysToDateStr(mondayStr, dayOffset);
+
+          const bStart = buildArgentinaDateTime(blockDateStr, b.startTime);
+          const bEnd = buildArgentinaDateTime(blockDateStr, b.endTime);
+
+          const category = normalizeCategory(b.category);
+          const cleanTitle = b.title.trim();
+
+          // Inserción en PlannedSlot
+          const createdSlot = await tx.plannedSlot.upsert({
+            where: {
+              userId_dayOfWeek_startTime: {
+                userId,
+                dayOfWeek,
+                startTime: b.startTime,
+              },
+            },
+            update: {
+              weeklyPlanId: weeklyPlan.id,
+              title: cleanTitle,
+              category,
+              subject: category === Category.ACADEMIC ? cleanTitle.replace(/^cursad[oa]:?\s*/i, '') : null,
+              start: bStart,
+              end: bEnd,
+              status: SlotStatus.PENDING,
+              isAutoSlot: false,
+            },
+            create: {
+              userId,
+              weeklyPlanId: weeklyPlan.id,
+              title: cleanTitle,
+              category,
+              subject: category === Category.ACADEMIC ? cleanTitle.replace(/^cursad[oa]:?\s*/i, '') : null,
+              dayOfWeek,
+              startTime: b.startTime,
+              start: bStart,
+              end: bEnd,
+              status: SlotStatus.PENDING,
+              isAutoSlot: false,
+            },
+          });
+          insertedSlots.push(createdSlot);
+
+          // Si isRecurring === true -> upsert en FixedRoutine
+          if (b.isRecurring !== false) {
+            await tx.fixedRoutine.upsert({
+              where: {
+                userId_dayOfWeek_startTime: {
+                  userId,
+                  dayOfWeek,
+                  startTime: b.startTime,
+                },
+              },
+              update: {
+                title: cleanTitle,
+                category,
+                endTime: b.endTime,
+              },
+              create: {
+                userId,
+                title: cleanTitle,
+                category,
+                dayOfWeek,
+                startTime: b.startTime,
+                endTime: b.endTime,
+                isFlexible: false,
+              },
+            });
+            createdItems.routines.push(`${cleanTitle} (${b.startTime} - ${b.endTime})`);
+          }
+
+          // Auto-vinculación al módulo si syncToModule === true
+          if (b.syncToModule !== false) {
+            if (['WORK', 'ACADEMIC', 'FITNESS', 'READING', 'PROJECTS', 'HOBBIES', 'TRADING'].includes(category)) {
+              modulesSet.add(category);
+              if (category === Category.TRADING) {
+                modulesSet.add('FINANCE');
+              }
+            }
+
+            // Si category === FITNESS, READING o HOBBIES: verificar / crear HabitDefinition
+            if (category === Category.FITNESS || category === Category.READING || category === Category.HOBBIES) {
+              modulesSet.add('HABITS');
+              const existingHabit = await tx.habitDefinition.findFirst({
+                where: {
+                  userId,
+                  name: { equals: cleanTitle, mode: 'insensitive' },
+                },
+              });
+              if (!existingHabit) {
+                const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '_').substring(0, 30);
+                const key = `${slug}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+                await tx.habitDefinition.create({
+                  data: {
+                    userId,
+                    key,
+                    name: cleanTitle,
+                    category,
+                    targetDays: [dayOfWeek],
+                    streakDays: 0,
+                  },
+                });
+                createdItems.habits.push(cleanTitle);
+              }
+            }
+
+            // Si category === PROJECTS o WORK: verificar / crear ProjectTask
+            if (category === Category.PROJECTS || category === Category.WORK) {
+              modulesSet.add('TASKS');
+              const systemName = category === Category.PROJECTS ? 'Proyectos' : 'Trabajo';
+              const existingTask = await tx.projectTask.findFirst({
+                where: {
+                  userId,
+                  title: { equals: cleanTitle, mode: 'insensitive' },
+                },
+              });
+              if (!existingTask) {
+                await tx.projectTask.create({
+                  data: {
+                    userId,
+                    title: cleanTitle,
+                    system: systemName,
+                    status: 'TODO',
+                    priority: 'IMPORTANT',
+                  },
+                });
+                createdItems.tasks.push(cleanTitle);
+              }
+            }
+
+            // Si category === ACADEMIC: asegurar AcademicSubject y módulo ACADEMIC
+            if (category === Category.ACADEMIC) {
+              modulesSet.add('ACADEMIC');
+              const subjectName = cleanTitle.replace(/^cursad[oa]:?\s*/i, '');
+              const existingSubject = await tx.academicSubject.findFirst({
+                where: { name: { equals: subjectName, mode: 'insensitive' } },
+              });
+              if (!existingSubject) {
+                await tx.academicSubject.create({
+                  data: {
+                    name: subjectName,
+                  },
+                });
+                createdItems.subjects.push(subjectName);
+              }
+            }
+          }
+        }
+
+        // Actualizar enabledModules del usuario y marcar onboarding completado
+        const updatedUser = await tx.user.update({
+          where: { id: userId },
+          data: {
+            hasCompletedOnboarding: true,
+            enabledModules: JSON.stringify(Array.from(modulesSet)),
+          },
+          select: {
+            id: true,
+            email: true,
+            name: true,
+            role: true,
+            plan: true,
+            hasCompletedOnboarding: true,
+            enabledModules: true,
+          },
+        });
+
+        return {
+          slotsCount: insertedSlots.length,
+          enabledModules: Array.from(modulesSet),
+          createdItems,
+          user: updatedUser,
+        };
+      });
+
+      return res.json({
+        success: true,
+        message: 'Semana guiada guardada con éxito',
+        ...result,
+      });
+    } catch (error: any) {
+      console.error('Error in saveGuidedWeek:', error);
+      return res.status(500).json({ error: error.message || 'Error al guardar la semana guiada' });
+    }
+  }
+
+  /**
    * POST /api/planner/generate
-   * Genera el plan semanal respetando las personalizaciones del Wizard:
-   * - startDate: string
-   * - classesConfig: { id, day, active, subject, time }[]
-   * - gymDays: number[]
-   * - runningDays: number[]
-   * - specialEvent?: { date: string, startTime: string, endTime?: string, reason: string }
-   * - fixedBlocks?: { trading?: boolean, bots?: boolean, reading?: boolean }
-   * - studyWeights?: Record<string, number>
+   * Genera el plan semanal dinámico impulsado por los enabledModules, rutinas y prioridades reales del usuario.
+   * Sin bloques fijos hardcodeados.
    */
   public static async generateWeeklyPlan(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
 
       const {
         startDate,
-        classesConfig,
-        gymDays,
-        runningDays,
+        dayStartHour = 8,
+        dayEndHour = 22,
+        customWeekEvents,
         specialEvent,
-        fixedBlocks,
+        routinesConfig,
+        classesConfig,
+        habitsConfig,
+        workConfig,
         studyWeights,
       } = req.body || {};
 
-      let planStart: Date;
-      if (typeof startDate === 'string' && startDate.trim()) {
-        const parts = startDate.split('-').map(Number);
-        if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-          planStart = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
-        } else {
-          planStart = new Date(startDate);
-          planStart.setHours(0, 0, 0, 0);
-        }
-      } else {
-        const now = new Date();
-        const day = now.getDay();
-        const diff = day === 0 ? -6 : 1 - day;
-        planStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff, 0, 0, 0, 0);
-      }
+      const now = new Date();
+      const mondayStr =
+        typeof startDate === 'string' && startDate.trim()
+          ? extractCalendarDateStr(startDate)
+          : getArgentinaWeekMondayStr(now, false);
 
-      const planEnd = new Date(planStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const planStart = getArgentinaStartOfDayFromStr(mondayStr);
+      const planEnd = getArgentinaStartOfDayFromStr(addDaysToDateStr(mondayStr, 7));
+
+      // Limpiar slots previos del usuario en este rango para evitar duplicados
+      await prisma.plannedSlot.deleteMany({
+        where: {
+          userId,
+          start: { gte: planStart, lt: planEnd },
+        },
+      });
 
       // Desactivar planes anteriores
       await prisma.weeklyPlan.updateMany({
         where: { isActive: true },
         data: { isActive: false },
       });
+
+      // Obtener módulos activos del usuario
+      const userRecord = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { enabledModules: true },
+      });
+      let activeModules: string[] = ['HABITS', 'TASKS', 'PLANNER'];
+      try {
+        if (userRecord?.enabledModules) {
+          activeModules = typeof userRecord.enabledModules === 'string'
+            ? JSON.parse(userRecord.enabledModules)
+            : userRecord.enabledModules;
+        }
+      } catch (e) {}
+
+      const hasAcademic = activeModules.includes('ACADEMIC');
+      const hasWork = activeModules.includes('WORK') || activeModules.includes('PROJECTS');
+
+      // Helper para filtrado estricto por módulos habilitados del usuario
+      const isCategoryEnabled = (cat: Category): boolean => {
+        if (cat === Category.PERSONAL || cat === Category.REST) return true;
+        return activeModules.includes(cat);
+      };
 
       // Crear nuevo plan semanal
       const plan = await prisma.weeklyPlan.create({
@@ -363,404 +623,439 @@ export class PlannerController {
         },
       });
 
-      const routines = await prisma.fixedRoutine.findMany();
-      const exams = await prisma.exam.findMany({ orderBy: { date: 'asc' } });
+      // Cargar entidades reales del usuario
+      const routines = await prisma.fixedRoutine.findMany({ where: { userId } });
+      const habitDefs = await prisma.habitDefinition.findMany({ where: { userId } });
+      const exams = hasAcademic
+        ? await prisma.exam.findMany({ where: { userId }, orderBy: { date: 'asc' } })
+        : [];
+      const allTasks = hasWork
+        ? await prisma.projectTask.findMany({
+            where: { userId, status: { not: 'DONE' } },
+            orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
+          })
+        : [];
 
-      const targetGymDays: number[] = (Array.isArray(gymDays) ? gymDays : [1, 2, 4, 5]).filter((d) => d !== 3);
-      const targetRunningDays: number[] = Array.isArray(runningDays) ? runningDays : [3, 6, 0];
+      // Reordenar tareas si el usuario especificó prioridades en el wizard
+      if (Array.isArray(workConfig?.prioritizedTaskIds) && workConfig.prioritizedTaskIds.length > 0) {
+        const prioIds = workConfig.prioritizedTaskIds;
+        allTasks.sort((a, b) => {
+          const aPrio = prioIds.indexOf(a.id);
+          const bPrio = prioIds.indexOf(b.id);
+          if (aPrio !== -1 && bPrio !== -1) return aPrio - bPrio;
+          if (aPrio !== -1) return -1;
+          if (bPrio !== -1) return 1;
+          return 0;
+        });
+      }
 
       const slotsToInsert: any[] = [];
 
-      // Iterar por los 7 días de la semana (Lunes a Domingo)
-      for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
-        const currentDay = new Date(planStart.getTime() + dayOffset * 24 * 60 * 60 * 1000);
-        const dayOfWeek = currentDay.getDay(); // 0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb
-        const dateStr = currentDay.toISOString().split('T')[0];
-
-        // Verificar si este día tiene evento especial / viaje
-        const isTravelDay =
-          specialEvent &&
-          (specialEvent.date === dateStr ||
-            (dayOfWeek === 5 &&
-              (specialEvent.date?.toLowerCase()?.includes('vie') ||
-                specialEvent.date === '2026-11-06')));
-
-        let travelStart: Date | null = null;
-        let travelEnd: Date | null = null;
-
-        if (isTravelDay) {
-          const [sH, sM] = (specialEvent.startTime || '13:00').split(':').map(Number);
-          const [eH, eM] = (specialEvent.endTime || '23:00').split(':').map(Number);
-
-          travelStart = new Date(currentDay);
-          travelStart.setHours(sH, sM, 0, 0);
-
-          travelEnd = new Date(currentDay);
-          travelEnd.setHours(eH, eM, 0, 0);
-
-          slotsToInsert.push({
-            weeklyPlanId: plan.id,
-            title: specialEvent.reason || 'Viaje / Evento Especial',
-            category: Category.PERSONAL,
-            subject: null,
-            start: travelStart,
-            end: travelEnd,
-            status: SlotStatus.PENDING,
-            isAutoSlot: false,
-          });
+      // Límite horario estricto: por defecto 07:30 AM (piso mínimo absoluto: nunca inferior a 07:00 AM)
+      let startHour = 7;
+      let startMinute = 30;
+      if (typeof dayStartHour === 'number' && !isNaN(dayStartHour)) {
+        const safeHour = Math.max(7, Math.min(12, dayStartHour));
+        startHour = Math.floor(safeHour);
+        startMinute = Math.round((safeHour % 1) * 60);
+      } else if (typeof dayStartHour === 'string' && dayStartHour.includes(':')) {
+        const [sh, sm] = dayStartHour.split(':').map(Number);
+        if (!isNaN(sh)) {
+          const safeHour = Math.max(7, Math.min(12, sh));
+          startHour = safeHour;
+          startMinute = sm || 0;
         }
+      }
+      const dayStartMinutes = startHour * 60 + startMinute;
 
-        // Helper para chequear si un bloque choca con el viaje
-        const isBlockedByTravel = (startTimeStr: string, endTimeStr: string) => {
-          if (!isTravelDay || !travelStart || !travelEnd) return false;
-          const [bSH, bSM] = startTimeStr.split(':').map(Number);
-          const [bEH, bEM] = endTimeStr.split(':').map(Number);
-          const bStart = new Date(currentDay);
-          bStart.setHours(bSH, bSM, 0, 0);
-          const bEnd = new Date(currentDay);
-          bEnd.setHours(bEH, bEM, 0, 0);
-          return bStart < travelEnd && bEnd > travelStart;
+      // Horario de cierre del día: por defecto 22:00
+      const endHour = typeof dayEndHour === 'number' && !isNaN(dayEndHour)
+        ? Math.max(startHour + 1, Math.min(23, dayEndHour))
+        : 22;
+
+      // Iterar por los 7 días de la semana (Lunes a Domingo en America/Argentina/Mendoza)
+      for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+        const dateStr = addDaysToDateStr(mondayStr, dayOffset);
+        const currentDay = getArgentinaStartOfDayFromStr(dateStr);
+        const dayOfWeek = getArgentinaParts(currentDay).dayOfWeek; // 0=Dom, 1=Lun, ..., 6=Sáb
+        const busyIntervals: Array<{ start: Date; end: Date; title?: string }> = [];
+
+        // Límites operativos del día para agendamiento de bloques
+        const dayStart = buildArgentinaDateTime(
+          dateStr,
+          `${String(startHour).padStart(2, '0')}:${String(startMinute).padStart(2, '0')}`
+        );
+        const dayEnd = buildArgentinaDateTime(dateStr, `${String(endHour).padStart(2, '0')}:00`);
+
+        const isOverlapping = (s: Date, e: Date) => {
+          return busyIntervals.some((b) => s < b.end && e > b.start);
         };
 
-        // 1. Despertar + Rutina Matutina (07:00 - 08:00)
-        if (!isBlockedByTravel('07:00', '08:00')) {
-          const wStart = new Date(currentDay);
-          wStart.setHours(7, 0, 0, 0);
-          const wEnd = new Date(currentDay);
-          wEnd.setHours(8, 0, 0, 0);
-          slotsToInsert.push({
-            weeklyPlanId: plan.id,
-            title: 'Despertar + Rutina Matutina',
-            category: Category.PERSONAL,
-            subject: null,
-            start: wStart,
-            end: wEnd,
-            status: SlotStatus.PENDING,
-            isAutoSlot: false,
-          });
+        // 1. Bloqueos Puntuales / Eventos Especiales de la semana
+        const dayCustomEvents = (Array.isArray(customWeekEvents) ? customWeekEvents : []).filter((ev) => {
+          if (!ev || !ev.startTime || !ev.endTime) return false;
+          if (ev.date && ev.date === dateStr) return true;
+          if (typeof ev.dayOfWeek === 'number' && ev.dayOfWeek === dayOfWeek) return true;
+          return false;
+        });
+
+        for (const ev of dayCustomEvents) {
+          const [sH, sM] = ev.startTime.split(':').map(Number);
+          const [eH, eM] = ev.endTime.split(':').map(Number);
+          const eStart = new Date(currentDay);
+          eStart.setHours(sH || 0, sM || 0, 0, 0);
+          const eEnd = new Date(currentDay);
+          eEnd.setHours(eH || 0, eM || 0, 0, 0);
+
+          if (eEnd > eStart) {
+            slotsToInsert.push({
+              weeklyPlanId: plan.id,
+              userId,
+              title: ev.title || 'Bloqueo Puntual',
+              category: normalizeCategory(ev.category),
+              subject: null,
+              start: eStart,
+              end: eEnd,
+              status: SlotStatus.PENDING,
+              isAutoSlot: false,
+            });
+            busyIntervals.push({ start: eStart, end: eEnd, title: ev.title });
+          }
         }
 
-        // 2. Cursados de Facultad
-        if (dayOfWeek === 1) {
-          // Lunes Mañana (08:00 - 12:00)
-          const lunCfg = classesConfig?.find((c: any) => c.day === 'Lunes' || c.dayOfWeek === 1);
-          if (!lunCfg || lunCfg.active !== false) {
-            const cStart = new Date(currentDay);
-            cStart.setHours(8, 0, 0, 0);
-            const cEnd = new Date(currentDay);
-            cEnd.setHours(12, 0, 0, 0);
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: 'Cursado Facultad (Paradigmas)',
-              category: Category.ACADEMIC_CLASS,
-              subject: 'Paradigmas',
-              start: cStart,
-              end: cEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          }
-        } else if (dayOfWeek === 4) {
-          // Jueves Noche (19:30 - 22:30)
-          const jueCfg = classesConfig?.find((c: any) => c.day === 'Jueves' || c.dayOfWeek === 4);
-          if (!jueCfg || jueCfg.active !== false) {
-            const cStart = new Date(currentDay);
-            cStart.setHours(19, 30, 0, 0);
-            const cEnd = new Date(currentDay);
-            cEnd.setHours(22, 30, 0, 0);
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: 'Cursado Facultad (Noche)',
-              category: Category.ACADEMIC_CLASS,
-              subject: 'Cursado Noche',
-              start: cStart,
-              end: cEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          }
-        } else if (dayOfWeek === 5) {
-          // Viernes Mañana (08:00 - 12:00)
-          const examOnDay = exams.find((e) => {
-            const ed = new Date(e.date);
-            return (
-              ed.getFullYear() === currentDay.getFullYear() &&
-              ed.getMonth() === currentDay.getMonth() &&
-              ed.getDate() === currentDay.getDate()
-            );
-          });
-
-          const cStart = new Date(currentDay);
-          cStart.setHours(8, 0, 0, 0);
-          const cEnd = new Date(currentDay);
-          cEnd.setHours(12, 0, 0, 0);
-
-          if (examOnDay) {
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: `Parcial: ${examOnDay.subject} (${examOnDay.type})`,
-              category: Category.ACADEMIC_CLASS,
-              subject: examOnDay.subject,
-              start: cStart,
-              end: cEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          } else {
-            const vieCfg = classesConfig?.find((c: any) => c.day === 'Viernes' || c.dayOfWeek === 5);
-            if (!vieCfg || vieCfg.active !== false) {
+        // Compatibilidad con specialEvent
+        if (specialEvent && specialEvent.active !== false && specialEvent.date) {
+          const matchDate = specialEvent.date === dateStr ||
+            (typeof specialEvent.date === 'string' && specialEvent.date.toLowerCase().includes(['dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab'][dayOfWeek]));
+          if (matchDate) {
+            const [sH, sM] = (specialEvent.startTime || '13:00').split(':').map(Number);
+            const [eH, eM] = (specialEvent.endTime || '20:00').split(':').map(Number);
+            const spStart = new Date(currentDay);
+            spStart.setHours(sH, sM, 0, 0);
+            const spEnd = new Date(currentDay);
+            spEnd.setHours(eH, eM, 0, 0);
+            if (spEnd > spStart) {
               slotsToInsert.push({
                 weeklyPlanId: plan.id,
-                title: 'Cursado Facultad',
-                category: Category.ACADEMIC_CLASS,
-                subject: 'Facultad',
-                start: cStart,
-                end: cEnd,
+                userId,
+                title: specialEvent.reason || 'Viaje / Evento Especial',
+                category: Category.PERSONAL,
+                subject: null,
+                start: spStart,
+                end: spEnd,
                 status: SlotStatus.PENDING,
                 isAutoSlot: false,
               });
+              busyIntervals.push({ start: spStart, end: spEnd, title: specialEvent.reason });
             }
           }
         }
 
-        // 3. Trading 10:00 AM (Activo aun en cursado, Lunes a Viernes)
-        if (dayOfWeek >= 1 && dayOfWeek <= 5 && (!fixedBlocks || fixedBlocks.trading !== false)) {
-          if (!isBlockedByTravel('10:00', '11:00')) {
-            const tStart = new Date(currentDay);
-            tStart.setHours(10, 0, 0, 0);
-            const tEnd = new Date(currentDay);
-            tEnd.setHours(11, 0, 0, 0);
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: 'Operar Trading (Mercado)',
-              category: Category.TRADING,
-              subject: null,
-              start: tStart,
-              end: tEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          }
-        }
+        // 2. Rutinas Fijas actuales del usuario (FixedRoutine)
+        const dayRoutines = routines.filter((r) => r.dayOfWeek === dayOfWeek);
+        const seenRoutineKeys = new Set<string>();
 
-        // 4. Gimnasio (15:00 - 17:00)
-        if (targetGymDays.includes(dayOfWeek)) {
-          if (!isBlockedByTravel('15:00', '17:00')) {
-            const gStart = new Date(currentDay);
-            gStart.setHours(15, 0, 0, 0);
-            const gEnd = new Date(currentDay);
-            gEnd.setHours(17, 0, 0, 0);
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: 'Gimnasio',
-              category: Category.GYM,
-              subject: null,
-              start: gStart,
-              end: gEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          }
-        }
+        for (const r of dayRoutines) {
+          // Deduplicación en memoria por dayOfWeek-startTime-title
+          const rKey = `${r.dayOfWeek}-${r.startTime}-${r.title.trim().toLowerCase()}`;
+          if (seenRoutineKeys.has(rKey)) continue;
+          seenRoutineKeys.add(rKey);
 
-        // 5. Salir a Correr (Miércoles 18:00, Sáb/Dom 09:00)
-        if (targetRunningDays.includes(dayOfWeek)) {
-          const runStartTime = dayOfWeek === 3 ? '18:00' : '09:00';
-          const runEndTime = dayOfWeek === 3 ? '19:00' : '10:00';
-          if (!isBlockedByTravel(runStartTime, runEndTime)) {
-            const [rH, rM] = runStartTime.split(':').map(Number);
-            const [reH, reM] = runEndTime.split(':').map(Number);
-            const rStart = new Date(currentDay);
-            rStart.setHours(rH, rM, 0, 0);
-            const rEnd = new Date(currentDay);
-            rEnd.setHours(reH, reM, 0, 0);
+          // Filtrado estricto por módulos: si la categoría no está habilitada en user.enabledModules, ignorar
+          if (!isCategoryEnabled(r.category)) continue;
+
+          if (Array.isArray(routinesConfig)) {
+            const match = routinesConfig.find((rc: any) => rc.id === r.id);
+            if (match && match.active === false) continue;
+          }
+
+          if (r.category === Category.ACADEMIC && Array.isArray(classesConfig)) {
+            const matchCls = classesConfig.find((cc: any) => cc.id === r.id);
+            if (matchCls && matchCls.active === false) continue;
+          }
+
+          const [sH, sM] = r.startTime.split(':').map(Number);
+          const [eH, eM] = r.endTime.split(':').map(Number);
+          const rStart = new Date(currentDay);
+          rStart.setHours(sH || 0, sM || 0, 0, 0);
+          const rEnd = new Date(currentDay);
+          rEnd.setHours(eH || 0, eM || 0, 0, 0);
+
+          if (rEnd > rStart && !isOverlapping(rStart, rEnd)) {
             slotsToInsert.push({
               weeklyPlanId: plan.id,
-              title: 'Salir a Correr',
-              category: Category.GYM,
-              subject: null,
+              userId,
+              title: r.title,
+              category: r.category,
+              subject: r.category === Category.ACADEMIC ? r.title.replace(/^Cursado:\s*/i, '') : null,
               start: rStart,
               end: rEnd,
               status: SlotStatus.PENDING,
               isAutoSlot: false,
             });
+            busyIntervals.push({ start: rStart, end: rEnd, title: r.title });
           }
         }
 
-        // 6. Sistemas Propios, Bots & IA (17:30 - 19:00, Lun a Jue)
-        if (dayOfWeek >= 1 && dayOfWeek <= 4 && (!fixedBlocks || fixedBlocks.bots !== false)) {
-          // En miércoles si hay running a las 18:00, no superponer si corre
-          const hasRunningConflict = dayOfWeek === 3 && targetRunningDays.includes(3);
-          const bStartTime = hasRunningConflict ? '16:45' : '17:30';
-          const bEndTime = hasRunningConflict ? '18:00' : '19:00';
+        // 3. Exámenes del día (solo si ACADEMIC está activo)
+        if (hasAcademic) {
+          const examOnDay = exams.find((e) => extractCalendarDateStr(e.date) === dateStr);
 
-          if (!isBlockedByTravel(bStartTime, bEndTime)) {
-            const [bH, bM] = bStartTime.split(':').map(Number);
-            const [beH, beM] = bEndTime.split(':').map(Number);
-            const bStart = new Date(currentDay);
-            bStart.setHours(bH, bM, 0, 0);
-            const bEnd = new Date(currentDay);
-            bEnd.setHours(beH, beM, 0, 0);
+          if (examOnDay) {
+            const exStart = new Date(currentDay);
+            exStart.setHours(8, 0, 0, 0);
+            const exEnd = new Date(currentDay);
+            exEnd.setHours(12, 0, 0, 0);
+
+            if (!isOverlapping(exStart, exEnd)) {
+              slotsToInsert.push({
+                weeklyPlanId: plan.id,
+                userId,
+                title: `Examen: ${examOnDay.subject} (${examOnDay.type})`,
+                category: Category.ACADEMIC,
+                subject: examOnDay.subject,
+                start: exStart,
+                end: exEnd,
+                status: SlotStatus.PENDING,
+                isAutoSlot: false,
+              });
+              busyIntervals.push({ start: exStart, end: exEnd, title: `Examen ${examOnDay.subject}` });
+            }
+          }
+        }
+
+        // 4. Hábitos con Duración Definida (NO micro-hábitos de checklist)
+        const isChecklistHabit = (name: string, duration?: number): boolean => {
+          if (duration === 0) return true;
+          const lower = (name || '').toLowerCase();
+          const checklistKeywords = [
+            'agua',
+            'despertar',
+            'despierto',
+            'despertarme',
+            'wake',
+            'water',
+            'vitamina',
+            'vitaminas',
+            'tender cama',
+            'hacer la cama',
+            'cama',
+            'dientes',
+            'cepillar',
+            'creatina',
+            'pastilla',
+            'pastillas',
+            'suplemento',
+            'suplementos',
+            'meditar',
+            'meditación',
+            'desconexión digital',
+            'desconexion',
+            'pantallas',
+            'skincare',
+            'ordenar escritorio',
+          ];
+          return checklistKeywords.some((kw) => lower.includes(kw));
+        };
+
+        const getHabitDuration = (hab: any): number => {
+          if (typeof hab.durationMinutes === 'number' && hab.durationMinutes > 0) return hab.durationMinutes;
+          if (typeof hab.duration === 'number' && hab.duration > 0) return hab.duration;
+          const lower = (hab.name || '').toLowerCase();
+          const cat = normalizeCategory(hab.category);
+          if (cat === Category.FITNESS || lower.includes('gimnas') || lower.includes('fuerza') || lower.includes('gym')) {
+            return 75; // 60-90 min (75m estándar)
+          }
+          if (lower.includes('corr') || lower.includes('cardio') || lower.includes('run')) {
+            return 45; // 45 min
+          }
+          if (cat === Category.READING || lower.includes('lectur') || lower.includes('libro')) {
+            return 30; // 30 min
+          }
+          if (lower.includes('deport') || lower.includes('fútbol') || lower.includes('rugby') || lower.includes('entren')) {
+            return 60; // 60 min
+          }
+          return 0;
+        };
+
+        const activeHabits = (Array.isArray(habitsConfig) && habitsConfig.length > 0)
+          ? habitsConfig.filter((h: any) => h.active !== false && (Array.isArray(h.targetDays) && h.targetDays.length > 0 ? h.targetDays.includes(dayOfWeek) : true))
+          : habitDefs.filter((hd) => Array.isArray(hd.targetDays) && hd.targetDays.length > 0 ? hd.targetDays.includes(dayOfWeek) : true);
+
+        // Filtrar micro-hábitos tipo checklist para que NO se inserten en la grilla horaria
+        const timeBlockHabits = activeHabits.filter((hab) => {
+          if (isChecklistHabit(hab.name, hab.durationMinutes || hab.duration)) return false;
+          return getHabitDuration(hab) > 0;
+        });
+
+        // Máximo 1 vez por día por cada hábito: Set para garantizar unicidad diaria
+        const scheduledHabitsToday = new Set<string>();
+
+        for (const hab of timeBlockHabits) {
+          const habId = String((hab as any).id || (hab as any).key || '');
+          const habName = (hab.name || '').trim().toLowerCase();
+
+          // Verificar si ya fue agendado en este día
+          if (habId && scheduledHabitsToday.has(habId)) continue;
+          if (habName && scheduledHabitsToday.has(habName)) continue;
+
+          // Filtrado estricto por módulos: ignorar hábitos cuya categoría no esté habilitada
+          const habCat = normalizeCategory(hab.category);
+          if (!isCategoryEnabled(habCat)) continue;
+
+          const pref = (hab as any).preferredTime || 'MORNING';
+          const hDuration = getHabitDuration(hab);
+
+          let hTargetHour = Math.max(startHour, 7);
+          let hTargetMin = startMinute;
+
+          if (typeof pref === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(pref.trim())) {
+            const [pH, pM] = pref.trim().split(':').map(Number);
+            hTargetHour = Math.max(startHour, pH);
+            hTargetMin = pH < startHour ? startMinute : pM;
+          } else if (pref === 'AFTERNOON') {
+            hTargetHour = Math.max(startHour, 18);
+            hTargetMin = 0;
+          } else if (pref === 'EVENING') {
+            hTargetHour = Math.max(startHour, 20);
+            hTargetMin = 30;
+          }
+
+          let hStart = new Date(currentDay);
+          hStart.setHours(hTargetHour, hTargetMin, 0, 0);
+          if (hStart < dayStart) {
+            hStart = new Date(dayStart);
+          }
+          let hEnd = new Date(hStart.getTime() + hDuration * 60 * 1000);
+
+          if (isOverlapping(hStart, hEnd) || hEnd > dayEnd) {
+            const freeWins = SchedulerService.findFreeWindows(
+              currentDay,
+              busyIntervals.map((b) => ({
+                startTime: `${String(b.start.getHours()).padStart(2, '0')}:${String(b.start.getMinutes()).padStart(2, '0')}`,
+                endTime: `${String(b.end.getHours()).padStart(2, '0')}:${String(b.end.getMinutes()).padStart(2, '0')}`,
+              })),
+              startHour + startMinute / 60,
+              endHour
+            );
+
+            const fit = freeWins.find((w) => w.durationMinutes >= Math.min(30, hDuration));
+            if (fit) {
+              hStart = new Date(fit.start.getTime());
+              if (hStart < dayStart) hStart = new Date(dayStart);
+              hEnd = new Date(hStart.getTime() + Math.min(fit.durationMinutes, hDuration) * 60 * 1000);
+            } else {
+              continue;
+            }
+          }
+
+          if (hStart >= dayStart && hEnd <= dayEnd && !isOverlapping(hStart, hEnd)) {
             slotsToInsert.push({
               weeklyPlanId: plan.id,
-              title: 'Sistemas Propios, Bots & IA',
-              category: Category.PERSONAL,
+              userId,
+              title: hab.name,
+              category: habCat,
               subject: null,
-              start: bStart,
-              end: bEnd,
+              start: hStart,
+              end: hEnd,
               status: SlotStatus.PENDING,
               isAutoSlot: false,
             });
+            busyIntervals.push({ start: hStart, end: hEnd, title: hab.name });
+            if (habId) scheduledHabitsToday.add(habId);
+            if (habName) scheduledHabitsToday.add(habName);
           }
         }
 
-        // 7. Lectura de Libros (22:30 - 23:00 Diario)
-        if (!fixedBlocks || fixedBlocks.reading !== false) {
-          if (!isBlockedByTravel('22:30', '23:00')) {
-            const lStart = new Date(currentDay);
-            lStart.setHours(22, 30, 0, 0);
-            const lEnd = new Date(currentDay);
-            lEnd.setHours(23, 0, 0, 0);
+        // 5. Bloques de Trabajo / Proyectos (Deep Work)
+        if (hasWork && allTasks.length > 0) {
+          const dailyTargetHours = typeof workConfig?.dailyHoursTarget === 'number'
+            ? workConfig.dailyHoursTarget
+            : (dayOfWeek >= 1 && dayOfWeek <= 5 ? 3 : 1.5);
+
+          let allocatedWorkMin = 0;
+          const maxWorkMin = dailyTargetHours * 60;
+
+          const freeForWork = SchedulerService.findFreeWindows(
+            currentDay,
+            busyIntervals.map((b) => ({
+              startTime: `${String(b.start.getHours()).padStart(2, '0')}:${String(b.start.getMinutes()).padStart(2, '0')}`,
+              endTime: `${String(b.end.getHours()).padStart(2, '0')}:${String(b.end.getMinutes()).padStart(2, '0')}`,
+            })),
+            startHour + startMinute / 60,
+            endHour
+          );
+
+          let taskIdx = 0;
+          for (const win of freeForWork) {
+            if (allocatedWorkMin >= maxWorkMin) break;
+            if (win.durationMinutes < 45) continue;
+
+            const duration = Math.min(win.durationMinutes, 90, maxWorkMin - allocatedWorkMin);
+            if (duration < 45) break;
+
+            const t = allTasks[taskIdx % allTasks.length];
+            taskIdx++;
+
+            const wStart = new Date(win.start.getTime());
+            if (wStart < dayStart) wStart.setTime(dayStart.getTime());
+            const wEnd = new Date(wStart.getTime() + duration * 60 * 1000);
+            if (wEnd > dayEnd) break;
+
             slotsToInsert.push({
               weeklyPlanId: plan.id,
-              title: 'Lectura de Libros',
-              category: Category.READING,
+              userId,
+              title: t.system ? `Foco [${t.system}]: ${t.title}` : `Deep Work: ${t.title}`,
+              category: Category.WORK,
               subject: null,
-              start: lStart,
-              end: lEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            });
-          }
-        }
-
-        // 8. Motor de Estudio Inteligente (Distribución de Bloques de 1.5h a 2h)
-        // Calcula horas según la inminencia de exámenes:
-        // Paradigmas (viernes examen): Lun, Mar, Mié
-        // Economía (próxima semana): Mar, Mié, Jue
-        // No colocar estudio durante viaje ni sobrecargar días pesados.
-        const studySlotsToAdd: Array<{
-          title: string;
-          subject: string;
-          startH: number;
-          startM: number;
-          durationMin: number;
-        }> = [];
-
-        if (dayOfWeek === 1) {
-          // Lunes
-          const lunCfg = classesConfig?.find((c: any) => c.day === 'Lunes' || c.dayOfWeek === 1);
-          if (lunCfg && lunCfg.active === false) {
-            // Mañana libre por feriado: excelente hueco para 2h de Paradigmas
-            studySlotsToAdd.push({
-              title: 'Estudio Profundo: Paradigmas (Fundamentos)',
-              subject: 'Paradigmas',
-              startH: 8,
-              startM: 30,
-              durationMin: 120, // 2h
-            });
-          } else {
-            // Tarde / Noche (1.5h)
-            studySlotsToAdd.push({
-              title: 'Estudio Profundo: Paradigmas (Resolución de Parciales)',
-              subject: 'Paradigmas',
-              startH: 19,
-              startM: 30,
-              durationMin: 90, // 1.5h
-            });
-          }
-        } else if (dayOfWeek === 2) {
-          // Martes: 2h Paradigmas a la mañana + 1.5h Economía a la tarde
-          studySlotsToAdd.push({
-            title: 'Estudio Profundo: Paradigmas (Modelado & Lógica)',
-            subject: 'Paradigmas',
-            startH: 8,
-            startM: 0,
-            durationMin: 120, // 2h
-          });
-          studySlotsToAdd.push({
-            title: 'Estudio Profundo: Economía (Unidades Clave)',
-            subject: 'Economía',
-            startH: 11,
-            startM: 30,
-            durationMin: 90, // 1.5h
-          });
-        } else if (dayOfWeek === 3) {
-          // Miércoles: 2h Paradigmas (Repaso clave pre-parcial)
-          studySlotsToAdd.push({
-            title: 'Estudio Profundo: Paradigmas (Repaso Clave Pre-Parcial)',
-            subject: 'Paradigmas',
-            startH: 8,
-            startM: 0,
-            durationMin: 120, // 2h
-          });
-          // Si Gym pasó a miércoles (15:00-17:00), ubicar Economía a las 11:30 o 13:30; si no, 15:00
-          if (targetGymDays.includes(3)) {
-            studySlotsToAdd.push({
-              title: 'Estudio Profundo: Economía (Ejercicios Prácticos)',
-              subject: 'Economía',
-              startH: 11,
-              startM: 30,
-              durationMin: 90, // 1.5h
-            });
-          } else {
-            studySlotsToAdd.push({
-              title: 'Estudio Profundo: Economía (Ejercicios Prácticos)',
-              subject: 'Economía',
-              startH: 15,
-              startM: 0,
-              durationMin: 90, // 1.5h
-            });
-          }
-        } else if (dayOfWeek === 4) {
-          // Jueves: 1.5h Economía (a la siesta antes del cursado de la noche)
-          studySlotsToAdd.push({
-            title: 'Estudio Profundo: Economía (Teoría & Casos)',
-            subject: 'Economía',
-            startH: 15,
-            startM: 0,
-            durationMin: 90, // 1.5h
-          });
-        }
-        // Viernes: Rinde Paradigmas a la mañana, viaje a la tarde -> 0 horas de estudio (no sobrecargar).
-        // Sábado / Domingo: Descanso y running
-
-        for (const sSlot of studySlotsToAdd) {
-          const sStart = new Date(currentDay);
-          sStart.setHours(sSlot.startH, sSlot.startM, 0, 0);
-          const sEnd = new Date(sStart.getTime() + sSlot.durationMin * 60 * 1000);
-
-          // Verificar que no choque con viaje ni rutina
-          const endTimeStr = `${String(sEnd.getHours()).padStart(2, '0')}:${String(sEnd.getMinutes()).padStart(2, '0')}`;
-          const startTimeStr = `${String(sSlot.startH).padStart(2, '0')}:${String(sSlot.startM).padStart(2, '0')}`;
-
-          if (!isBlockedByTravel(startTimeStr, endTimeStr)) {
-            slotsToInsert.push({
-              weeklyPlanId: plan.id,
-              title: sSlot.title,
-              category: Category.STUDY_DEEP,
-              subject: sSlot.subject,
-              start: sStart,
-              end: sEnd,
+              start: wStart,
+              end: wEnd,
               status: SlotStatus.PENDING,
               isAutoSlot: true,
             });
+            busyIntervals.push({ start: wStart, end: wEnd, title: t.title });
+            allocatedWorkMin += duration;
+          }
+        }
+
+        // 6. Estudio Preventivo Inteligente (SOLO si ACADEMIC está activo y hay exámenes)
+        if (hasAcademic && exams.length > 0) {
+          const priorities = SchedulerService.calculateExamPriorities(exams, currentDay);
+          if (Object.keys(priorities).length > 0) {
+            const freeForStudy = SchedulerService.findFreeWindows(
+              currentDay,
+              busyIntervals.map((b) => ({
+                startTime: `${String(b.start.getHours()).padStart(2, '0')}:${String(b.start.getMinutes()).padStart(2, '0')}`,
+                endTime: `${String(b.end.getHours()).padStart(2, '0')}:${String(b.end.getMinutes()).padStart(2, '0')}`,
+              })),
+              startHour + startMinute / 60,
+              endHour
+            );
+
+            const allocated = SchedulerService.allocateStudyToWindows(freeForStudy, studyWeights || priorities);
+            // Máximo 2 bloques de estudio al día para no sobrecargar
+            for (const sSlot of allocated.slice(0, 2)) {
+              if (sSlot.start < dayStart || sSlot.end > dayEnd) continue;
+              slotsToInsert.push({
+                weeklyPlanId: plan.id,
+                userId,
+                title: sSlot.title,
+                category: Category.ACADEMIC,
+                subject: sSlot.subject,
+                start: sSlot.start,
+                end: sSlot.end,
+                status: SlotStatus.PENDING,
+                isAutoSlot: true,
+              });
+              busyIntervals.push({ start: sSlot.start, end: sSlot.end, title: sSlot.title });
+            }
           }
         }
       }
 
-      // Auditoría de negocio: Miércoles NUNCA tiene Gimnasio
-      const auditedSlotsToInsert = slotsToInsert.filter((slot) => {
-        const d = new Date(slot.start).getDay();
-        if (d === 3 && slot.category === Category.GYM && slot.title.toLowerCase().includes('gimnasio')) {
-          return false;
-        }
-        return true;
-      });
-
-      if (auditedSlotsToInsert.length > 0) {
+      if (slotsToInsert.length > 0) {
         await prisma.plannedSlot.createMany({
-          data: auditedSlotsToInsert,
+          data: slotsToInsert,
         });
       }
 
@@ -768,6 +1063,7 @@ export class PlannerController {
         where: { id: plan.id },
         include: {
           slots: {
+            where: { userId },
             orderBy: { start: 'asc' },
           },
         },
@@ -790,117 +1086,143 @@ export class PlannerController {
    */
   public static async getDashboardData(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
 
       const now = new Date();
-      const startOfDay = new Date(now);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(now);
-      endOfDay.setHours(23, 59, 59, 999);
+      const argParts = getArgentinaParts(now);
+      const startOfDay = getArgentinaStartOfDay(now);
+      const endOfDay = getArgentinaEndOfDay(now);
+      const dateOnly = getArgentinaDbDate(now);
 
-      const dateOnly = new Date(Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate()
-      ));
-
-      // 1. Exámenes ordenados con días restantes calculados
-      const rawExams = await prisma.exam.findMany({
-        orderBy: { date: 'asc' },
+      // 0. Módulos activos del usuario
+      const userRecord = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { enabledModules: true },
       });
+      let activeModules: string[] = ['HABITS', 'TASKS', 'PLANNER'];
+      try {
+        if (userRecord?.enabledModules) activeModules = JSON.parse(userRecord.enabledModules);
+      } catch (e) {}
+      const hasAcademic = activeModules.includes('ACADEMIC');
 
-      const exams = rawExams.map((exam) => {
-        const daysRemaining = differenceInCalendarDays(new Date(exam.date), now);
+      // 1. Exámenes ordenados exclusivamente del usuario (solo si el módulo ACADEMIC está activo)
+      const rawExams = hasAcademic
+        ? await prisma.exam.findMany({
+            where: { userId },
+            orderBy: { date: 'asc' },
+          })
+        : [];
+
+      const allExamsEnriched = rawExams.map((exam) => {
+        const daysRemaining = getArgentinaDiffDays(exam.date, now);
         return {
           ...exam,
           daysRemaining,
         };
       });
+      const exams = allExamsEnriched.filter((e) => e.daysRemaining >= 0);
 
-      // 2. Slots semanales del plan activo
-      let activePlan = await prisma.weeklyPlan.findFirst({
+      // 2. Slots semanales de la semana actual o plan activo para este usuario
+      const currentMondayStr = getArgentinaWeekMondayStr(now, false);
+      const currentWeekStart = getArgentinaStartOfDayFromStr(currentMondayStr);
+      const currentWeekEnd = getArgentinaStartOfDayFromStr(addDaysToDateStr(currentMondayStr, 7));
+
+      let userWeekSlots = await prisma.plannedSlot.findMany({
+        where: {
+          userId,
+          start: { gte: currentWeekStart, lt: currentWeekEnd },
+        },
+        orderBy: { start: 'asc' },
+      });
+
+      const activePlan = await prisma.weeklyPlan.findFirst({
         where: { isActive: true },
         include: {
           slots: {
+            where: { userId },
             orderBy: { start: 'asc' },
           },
         },
+        orderBy: { createdAt: 'desc' },
       });
 
-      if (!activePlan || !activePlan.slots || activePlan.slots.length === 0) {
-        await PlannerController.generateWeeklyPlan(
-          { body: { startDate: startOfDay.toISOString() } } as any,
-          { json: () => {} } as any
-        );
-
-        activePlan = await prisma.weeklyPlan.findFirst({
-          where: { isActive: true },
-          include: {
-            slots: {
-              orderBy: { start: 'asc' },
-            },
-          },
-        });
+      if (userWeekSlots.length === 0 && activePlan?.slots) {
+        userWeekSlots = activePlan.slots;
       }
 
-      // Agenda de hoy a partir del plan activo
-      let todayAgenda = (activePlan?.slots || []).filter((slot) => {
+      // Agenda de hoy a partir de los slots del usuario
+      let todayAgenda = userWeekSlots.filter((slot) => {
         const sTime = new Date(slot.start).getTime();
         return sTime >= startOfDay.getTime() && sTime <= endOfDay.getTime();
       });
 
-      // Auditoría estricta de gimnasio y running:
-      // - Días de Gimnasio: LUNES (1), MARTES (2), JUEVES (4), VIERNES (5)
-      // - Días de Correr: MIÉRCOLES (3), SÁBADO (6), DOMINGO (0)
-      // - Miércoles NUNCA tiene slot GYM de Gimnasio
+      // Auditoría: Miércoles sin slot GYM de Gimnasio
       todayAgenda = todayAgenda.filter((slot) => {
-        const d = new Date(slot.start).getDay();
+        const d = getArgentinaParts(new Date(slot.start)).dayOfWeek;
         if (d === 3 && slot.title.toLowerCase().includes('gimnasio')) {
           return false;
         }
         return true;
       });
 
-      // Si hoy es miércoles (3), garantizar que figure "Salir a Correr" a las 18:00
-      if (now.getDay() === 3) {
-        const hasRunningToday = todayAgenda.some(
-          (s) => s.title.toLowerCase().includes('correr') || s.title.toLowerCase().includes('running')
-        );
-        if (!hasRunningToday && activePlan) {
-          const runStart = new Date(startOfDay);
-          runStart.setHours(18, 0, 0, 0);
-          const runEnd = new Date(startOfDay);
-          runEnd.setHours(19, 0, 0, 0);
+      // 3. Hábitos de hoy del usuario (UTC-3 Argentina) enriquecidos con HabitDefinition
+      const [habitDefinitions, todayHabitLogs, allHabitLogs, userRoutinesForHabits] = await Promise.all([
+        prisma.habitDefinition.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'asc' },
+        }),
+        prisma.habitLog.findMany({
+          where: {
+            userId,
+            date: dateOnly,
+          },
+        }),
+        prisma.habitLog.findMany({
+          where: { userId },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.fixedRoutine.findMany({
+          where: { userId },
+          select: { title: true },
+        }),
+      ]);
 
-          const createdRunning = await prisma.plannedSlot.create({
-            data: {
-              weeklyPlanId: activePlan.id,
-              title: 'Salir a Correr',
-              category: Category.GYM,
-              subject: null,
-              start: runStart,
-              end: runEnd,
-              status: SlotStatus.PENDING,
-              isAutoSlot: false,
-            },
-          });
-          todayAgenda.push(createdRunning);
-          todayAgenda.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
-          if (activePlan.slots) {
-            activePlan.slots.push(createdRunning);
-          }
-        }
+      const todayLogMap = new Map(todayHabitLogs.map((l) => [l.habitKey, l]));
+      const routineTitleSet = new Set(userRoutinesForHabits.map((r) => r.title.trim().toLowerCase()));
+      const logsByHabitKey = new Map<string, typeof allHabitLogs>();
+      for (const l of allHabitLogs) {
+        const list = logsByHabitKey.get(l.habitKey) || [];
+        list.push(l);
+        logsByHabitKey.set(l.habitKey, list);
       }
 
-      // 3. Hábitos de hoy
-      const habitsToday = await prisma.habitLog.findMany({
-        where: {
-          date: dateOnly,
-        },
+      const { serializeHabitDefinition } = await import('./habits.controller');
+      const habitsToday = habitDefinitions.map((hd) => {
+        const serialized = serializeHabitDefinition(
+          hd,
+          logsByHabitKey.get(hd.key) || [],
+          routineTitleSet,
+          argParts.dateStr
+        );
+        const todayLog = todayLogMap.get(hd.key);
+        const isTargetToday =
+          !Array.isArray(hd.targetDays) || hd.targetDays.length === 0 || hd.targetDays.includes(argParts.dayOfWeek);
+        return {
+          ...serialized,
+          habitKey: hd.key,
+          label: hd.name,
+          completed: Boolean(todayLog?.completed),
+          isFrozen: Boolean(todayLog?.isFrozen),
+          isTargetToday,
+        };
       });
 
       // 4. Slots semanales sanitizados y auditados
-      const rawWeeklySlots = activePlan ? activePlan.slots : todayAgenda;
+      const rawWeeklySlots = userWeekSlots.length > 0 ? userWeekSlots : todayAgenda;
 
       const sanitizedWeeklySlots = (rawWeeklySlots || [])
         .map((slot) => ({
@@ -916,26 +1238,54 @@ export class PlannerController {
           isAutoSlot: Boolean(slot.isAutoSlot),
         }))
         .filter((slot) => {
-          const d = new Date(slot.start).getDay();
-          // Ningún miércoles debe tener Gimnasio
+          const d = getArgentinaParts(new Date(slot.start)).dayOfWeek;
           if (d === 3 && slot.title.toLowerCase().includes('gimnasio')) {
             return false;
           }
           return true;
         });
 
-      // 5. Progreso Académico
-      const academicProgress = await prisma.academicProgress.findMany({
-        orderBy: { subject: 'asc' },
+      // 5. Progreso Académico (Aislado exclusivamente a las materias del usuario y si ACADEMIC está activo)
+      let academicProgress: any[] = [];
+      if (hasAcademic && allExamsEnriched.length > 0) {
+        const userSubjectNames = new Set(allExamsEnriched.map((e) => e.subject.toLowerCase()));
+        const allAcademicProgress = await prisma.academicProgress.findMany({
+          orderBy: { subject: 'asc' },
+        });
+        academicProgress = allAcademicProgress.filter((prog) =>
+          userSubjectNames.has(prog.subject.toLowerCase())
+        );
+      }
+
+      // 6. Libro activo del usuario
+      const readingBook = await prisma.book.findFirst({
+        where: { userId, status: 'READING' },
+        orderBy: { updatedAt: 'desc' },
       });
 
+      // 7. Tareas del usuario
+      const priorityTasks = await prisma.projectTask.findMany({
+        where: { userId, status: { not: 'DONE' } },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      });
+
+      // 8. Estado Ritual Dominical (Domingo >= 20:00 ART)
+      const sundayRitual = await buildSundayRitualStatus(userId, now);
+
       return res.json({
+        enabledModules: activeModules,
         exams,
+        allExams: allExamsEnriched,
         todayAgenda,
         habitsToday,
         weeklySlots: sanitizedWeeklySlots,
         slots: sanitizedWeeklySlots,
         academicProgress,
+        readingBook,
+        priorityTasks,
+        sundayRitual,
+        argentinaDate: argParts.dateStr,
       });
     } catch (error: any) {
       console.error('Error in getDashboardData:', error);
@@ -946,34 +1296,48 @@ export class PlannerController {
   /**
    * GET /api/planner/current-week
    * Retorna una estructura plana y sanitizada de slots de la semana activa.
-   * Si no existe un WeeklyPlan activo, retorna { slots: [] } con HTTP 200.
+   * Si no existe un WeeklyPlan activo o no hay slots, retorna { slots: [] } con HTTP 200.
    */
   public static async getCurrentWeek(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
 
       const activePlan = await prisma.weeklyPlan.findFirst({
         where: { isActive: true },
         include: {
           slots: {
+            where: { userId },
             orderBy: { start: 'asc' },
           },
         },
+        orderBy: { createdAt: 'desc' },
       });
 
-      if (!activePlan || !activePlan.slots || activePlan.slots.length === 0) {
-        return res.status(200).json({
-          slots: [],
-          weeklySlots: [],
-          weeklyPlanId: null,
-          startDate: null,
-          endDate: null,
+      let slots = activePlan?.slots || [];
+      if (slots.length === 0) {
+        slots = await prisma.plannedSlot.findMany({
+          where: { userId },
+          orderBy: { start: 'asc' },
         });
       }
 
-      const sanitizedSlots = activePlan.slots
+      if (!slots || slots.length === 0) {
+        return res.status(200).json({
+          slots: [],
+          weeklySlots: [],
+          weeklyPlanId: activePlan ? activePlan.id : null,
+          startDate: activePlan ? activePlan.startDate.toISOString() : null,
+          endDate: activePlan ? activePlan.endDate.toISOString() : null,
+        });
+      }
+
+      const sanitizedSlots = slots
         .filter((slot) => {
-          const d = new Date(slot.start).getDay();
+          const d = getArgentinaParts(new Date(slot.start)).dayOfWeek;
           return !(d === 3 && slot.title.toLowerCase().includes('gimnasio'));
         })
         .map((slot) => ({
@@ -992,9 +1356,9 @@ export class PlannerController {
       return res.status(200).json({
         slots: sanitizedSlots,
         weeklySlots: sanitizedSlots,
-        weeklyPlanId: activePlan.id,
-        startDate: activePlan.startDate.toISOString(),
-        endDate: activePlan.endDate.toISOString(),
+        weeklyPlanId: activePlan?.id || null,
+        startDate: activePlan ? activePlan.startDate.toISOString() : null,
+        endDate: activePlan ? activePlan.endDate.toISOString() : null,
       });
     } catch (error: any) {
       console.error('Error in getCurrentWeek:', error);
@@ -1005,17 +1369,21 @@ export class PlannerController {
   /**
    * GET /api/calendar
    * Endpoint de calendario con filtrado opcional de fecha y sanitización plana.
-   * Retorna siempre HTTP 200 con { slots: [...] } garantizado.
+   * Retorna siempre HTTP 200 con { slots: [...] } garantizado para el usuario autenticado.
    */
   public static async getCalendar(req: Request, res: Response) {
     try {
-      await PlannerController.ensureInitialSeed();
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
 
       const startQuery = req.query.start ? new Date(req.query.start as string) : null;
       const endQuery = req.query.end ? new Date(req.query.end as string) : null;
 
       let whereClause: any = {
-        weeklyPlan: { isActive: true },
+        userId,
       };
       if (startQuery && !isNaN(startQuery.getTime()) && endQuery && !isNaN(endQuery.getTime())) {
         whereClause.start = { gte: startQuery, lte: endQuery };
@@ -1026,10 +1394,16 @@ export class PlannerController {
         orderBy: { start: 'asc' },
       });
 
-      if (rawSlots.length === 0) {
+      if (rawSlots.length === 0 && !startQuery) {
         const activePlan = await prisma.weeklyPlan.findFirst({
           where: { isActive: true },
-          include: { slots: { orderBy: { start: 'asc' } } },
+          include: {
+            slots: {
+              where: { userId },
+              orderBy: { start: 'asc' },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
         });
         if (activePlan && activePlan.slots) {
           rawSlots = activePlan.slots;
@@ -1038,7 +1412,7 @@ export class PlannerController {
 
       const sanitizedSlots = (rawSlots || [])
         .filter((slot) => {
-          const d = new Date(slot.start).getDay();
+          const d = getArgentinaParts(new Date(slot.start)).dayOfWeek;
           return !(d === 3 && slot.title.toLowerCase().includes('gimnasio'));
         })
         .map((slot) => ({
@@ -1054,13 +1428,201 @@ export class PlannerController {
           isAutoSlot: Boolean(slot.isAutoSlot),
         }));
 
+      const sundayRitual = await buildSundayRitualStatus(userId, new Date());
+
       return res.status(200).json({
         slots: sanitizedSlots,
         weeklySlots: sanitizedSlots,
+        sundayRitual,
       });
     } catch (error: any) {
       console.error('Error in getCalendar:', error);
       return res.status(200).json({ slots: [], weeklySlots: [] });
+    }
+  }
+
+  /**
+   * POST /api/planner/copy-blocks
+   * Copia todos los bloques (FixedRoutine y PlannedSlot) de sourceDay a cada targetDay,
+   * asignando nuevos IDs únicos para que cada bloque sea editable de forma independiente.
+   */
+  public static async copyBlocks(req: Request, res: Response) {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = authReq.userId || authReq.user?.id;
+      if (!userId) {
+        return res.status(401).json({ error: 'No autenticado' });
+      }
+
+      const { sourceDay, targetDays, replaceExisting } = req.body || {};
+
+      if (typeof sourceDay !== 'number' || !Number.isInteger(sourceDay) || sourceDay < 0 || sourceDay > 6) {
+        return res.status(400).json({ error: 'sourceDay debe ser un entero entre 0 y 6.' });
+      }
+
+      if (!Array.isArray(targetDays) || targetDays.length === 0) {
+        return res.status(400).json({ error: 'targetDays debe ser un arreglo no vacío de días.' });
+      }
+
+      const validTargets = Array.from(
+        new Set(
+          targetDays.filter(
+            (d: unknown): d is number =>
+              typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6 && d !== sourceDay
+          )
+        )
+      );
+
+      if (validTargets.length === 0) {
+        return res.status(400).json({ error: 'Debe seleccionar al menos un día destino distinto al día origen.' });
+      }
+
+      const shouldReplace = Boolean(replaceExisting);
+
+      const result = await prisma.$transaction(async (tx) => {
+        const activePlan = await tx.weeklyPlan.findFirst({
+          where: { isActive: true },
+        });
+
+        const sourceRoutines = await tx.fixedRoutine.findMany({
+          where: { userId, dayOfWeek: sourceDay },
+          orderBy: { startTime: 'asc' },
+        });
+
+        const sourceSlots = await tx.plannedSlot.findMany({
+          where: activePlan
+            ? { userId, weeklyPlanId: activePlan.id, dayOfWeek: sourceDay }
+            : { userId, dayOfWeek: sourceDay },
+          orderBy: { start: 'asc' },
+        });
+
+        const mondayStr = activePlan?.startDate
+          ? getArgentinaDateStr(new Date(activePlan.startDate))
+          : getArgentinaWeekMondayStr(new Date(), false);
+
+        let copiedCount = 0;
+
+        if (sourceRoutines.length > 0 || sourceSlots.length > 0) {
+          for (const targetDay of validTargets) {
+            if (shouldReplace) {
+              await tx.fixedRoutine.deleteMany({
+                where: { userId, dayOfWeek: targetDay },
+              });
+              await tx.plannedSlot.deleteMany({
+                where: activePlan
+                  ? { userId, weeklyPlanId: activePlan.id, dayOfWeek: targetDay }
+                  : { userId, dayOfWeek: targetDay },
+              });
+            }
+
+            // Copiar FixedRoutines con nuevos IDs únicos
+            for (const r of sourceRoutines) {
+              await tx.fixedRoutine.upsert({
+                where: {
+                  userId_dayOfWeek_startTime: {
+                    userId,
+                    dayOfWeek: targetDay,
+                    startTime: r.startTime,
+                  },
+                },
+                update: {
+                  title: r.title,
+                  category: r.category,
+                  endTime: r.endTime,
+                  isFlexible: r.isFlexible,
+                },
+                create: {
+                  userId,
+                  title: r.title,
+                  category: r.category,
+                  dayOfWeek: targetDay,
+                  startTime: r.startTime,
+                  endTime: r.endTime,
+                  isFlexible: r.isFlexible,
+                },
+              });
+              copiedCount++;
+            }
+
+            // Copiar PlannedSlots con nuevos IDs únicos en hora Argentina (UTC-3)
+            const dayOffset = targetDay === 0 ? 6 : targetDay - 1;
+            const targetDateStr = addDaysToDateStr(mondayStr, dayOffset);
+
+            for (const s of sourceSlots) {
+              const sStartParts = getArgentinaParts(new Date(s.start));
+              const sEndParts = getArgentinaParts(new Date(s.end));
+              const sTime =
+                s.startTime ||
+                `${String(sStartParts.hour).padStart(2, '0')}:${String(sStartParts.minute).padStart(2, '0')}`;
+              const eTime = `${String(sEndParts.hour).padStart(2, '0')}:${String(sEndParts.minute).padStart(2, '0')}`;
+
+              const bStart = buildArgentinaDateTime(targetDateStr, sTime);
+              const bEnd = buildArgentinaDateTime(targetDateStr, eTime);
+
+              await tx.plannedSlot.upsert({
+                where: {
+                  userId_dayOfWeek_startTime: {
+                    userId,
+                    dayOfWeek: targetDay,
+                    startTime: sTime,
+                  },
+                },
+                update: {
+                  title: s.title,
+                  category: s.category,
+                  subject: s.subject,
+                  start: bStart,
+                  end: bEnd,
+                  status: SlotStatus.PENDING,
+                  isAutoSlot: s.isAutoSlot,
+                },
+                create: {
+                  userId,
+                  weeklyPlanId: activePlan ? activePlan.id : s.weeklyPlanId,
+                  title: s.title,
+                  category: s.category,
+                  subject: s.subject,
+                  dayOfWeek: targetDay,
+                  startTime: sTime,
+                  start: bStart,
+                  end: bEnd,
+                  status: SlotStatus.PENDING,
+                  isAutoSlot: s.isAutoSlot,
+                },
+              });
+              copiedCount++;
+            }
+          }
+        }
+
+        const routines = await tx.fixedRoutine.findMany({
+          where: { userId },
+          orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }],
+        });
+
+        const slots = activePlan
+          ? await tx.plannedSlot.findMany({
+              where: { userId, weeklyPlanId: activePlan.id },
+              orderBy: { start: 'asc' },
+            })
+          : [];
+
+        return {
+          copiedCount,
+          routines,
+          slots,
+        };
+      });
+
+      return res.status(200).json({
+        success: true,
+        sourceDay,
+        targetDays: validTargets,
+        ...result,
+      });
+    } catch (error: any) {
+      console.error('Error in copyBlocks:', error);
+      return res.status(500).json({ error: error.message || 'Error al copiar bloques entre días' });
     }
   }
 }

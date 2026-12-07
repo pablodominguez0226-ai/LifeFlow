@@ -1,33 +1,78 @@
 import { Telegraf, Markup } from 'telegraf';
 import cron, { ScheduledTask } from 'node-cron';
-import { differenceInCalendarDays, format } from 'date-fns';
+import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { prisma } from '../db';
 import { recalculateHabitStreaks, SYSTEM_HABITS } from '../controllers/habits.controller';
+import {
+  ARG_TIMEZONE,
+  ARG_UTC_OFFSET_MS,
+  getArgentinaParts,
+  getArgentinaDateStr,
+  getArgentinaDbDate,
+  getArgentinaStartOfDay,
+  getArgentinaEndOfDay,
+  getArgentinaDiffDays,
+  dateStrToDbDate,
+} from '../utils/argentinaDate';
 
 let bot: Telegraf | null = null;
 let cronJob: ScheduledTask | null = null;
+let sundayRitualCronJob: ScheduledTask | null = null;
+
+async function getEffectiveUserId(passedUserId?: string, chatId?: string | number): Promise<string> {
+  if (passedUserId) return passedUserId;
+  if (chatId) {
+    const user = await prisma.user.findFirst({ where: { telegramChatId: String(chatId) } });
+    if (user) return user.id;
+  }
+  const admin = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  return admin?.id || '';
+}
+
+function formatArgentinaDateLong(date: Date = new Date()): string {
+  const shifted = new Date(date.getTime() + ARG_UTC_OFFSET_MS);
+  // shifted UTC methods match Argentina wall clock
+  const utcEquivalent = new Date(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate(),
+    shifted.getUTCHours(),
+    shifted.getUTCMinutes()
+  );
+  const formatted = format(utcEquivalent, "EEEE d 'de' MMMM 'de' yyyy", { locale: es });
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+}
+
+function formatArgentinaTimeHHmm(date: Date): string {
+  const parts = getArgentinaParts(date);
+  return `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+}
 
 /**
  * Genera el texto del Briefing Matutino en formato Markdown
  * con exámenes inminentes, agenda de hoy, trading, entrenamiento y lectura activa.
  */
-export async function generateMorningBriefingText(): Promise<string> {
+export async function generateMorningBriefingText(userId?: string, chatId?: string | number): Promise<string> {
+  const targetUserId = await getEffectiveUserId(userId, chatId);
   const now = new Date();
-  const dateFormatted = format(now, "EEEE d 'de' MMMM 'de' yyyy", { locale: es });
-  const capitalizedDate = dateFormatted.charAt(0).toUpperCase() + dateFormatted.slice(1);
-  const dayOfWeek = now.getDay(); // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
+  const argParts = getArgentinaParts(now);
+  const capitalizedDate = formatArgentinaDateLong(now);
+  const dayOfWeek = argParts.dayOfWeek; // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
 
-  // 1. Exámenes inminentes (D <= 35) destacando Paradigmas y Economía
-  const exams = await prisma.exam.findMany({ orderBy: { date: 'asc' } });
+  // 1. Exámenes inminentes (futuros <= 45 días) en America/Argentina/Mendoza
+  const exams = await prisma.exam.findMany({
+    where: { userId: targetUserId },
+    orderBy: { date: 'asc' },
+  });
   const upcomingExams = exams
     .map((e) => ({
       ...e,
-      daysLeft: differenceInCalendarDays(new Date(e.date), now),
+      daysLeft: getArgentinaDiffDays(e.date, now),
     }))
-    .filter((e) => e.daysLeft >= 0 && e.daysLeft <= 35);
+    .filter((e) => e.daysLeft >= 0 && e.daysLeft <= 45);
 
-  let examsText = '• No hay exámenes programados en los próximos 35 días.';
+  let examsText = '• No hay exámenes programados próximamente.';
   if (upcomingExams.length > 0) {
     examsText = upcomingExams
       .map((e) => {
@@ -38,18 +83,18 @@ export async function generateMorningBriefingText(): Promise<string> {
           e.daysLeft === 0
             ? '¡HOY!'
             : e.daysLeft === 1
-            ? 'mañana (1 día restante)'
-            : `en ${e.daysLeft} días`;
+            ? 'Mañana'
+            : `En ${e.daysLeft} días`;
         return `• *${e.subject}* (${e.type}): ${dayStr} — _${badge}_ (Ponderación: ${e.weight})`;
       })
       .join('\n');
   }
 
-  // 2. Cursado y Agenda de Hoy (PlannedSlots o rutinas fijas de cursado)
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-  const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  // 2. Cursado y Agenda de Hoy (PlannedSlots o rutinas fijas de cursado en UTC-3)
+  const startOfDay = getArgentinaStartOfDay(now);
+  const endOfDay = getArgentinaEndOfDay(now);
   const slots = await prisma.plannedSlot.findMany({
-    where: { start: { gte: startOfDay, lte: endOfDay } },
+    where: { userId: targetUserId, start: { gte: startOfDay, lte: endOfDay } },
     orderBy: { start: 'asc' },
   });
 
@@ -57,93 +102,146 @@ export async function generateMorningBriefingText(): Promise<string> {
   if (slots.length > 0) {
     agendaText = slots
       .map((s) => {
-        const timeStart = format(new Date(s.start), 'HH:mm');
-        const timeEnd = format(new Date(s.end), 'HH:mm');
+        const timeStart = formatArgentinaTimeHHmm(new Date(s.start));
+        const timeEnd = formatArgentinaTimeHHmm(new Date(s.end));
         return `• ${timeStart} - ${timeEnd}: ${s.title}`;
       })
       .join('\n');
   } else {
-    // Si no hay slots planificados en la DB, consultar FixedRoutines
     const routines = await prisma.fixedRoutine.findMany({
-      where: { dayOfWeek, category: 'ACADEMIC_CLASS' },
+      where: { userId: targetUserId, dayOfWeek },
+      orderBy: { startTime: 'asc' },
     });
     if (routines.length > 0) {
       agendaText = routines
         .map((r) => `• ${r.startTime} - ${r.endTime}: ${r.title}`)
         .join('\n');
     } else {
-      agendaText = '• Día libre de cursadas presenciales.';
+      agendaText = '• Sin eventos programados para hoy.';
     }
   }
 
-  // 3. Trading (NYSE)
-  const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 5;
-  const tradingText = isWeekday
-    ? '• 10:00 - 11:30 AM: Operación y escaneo de mercado NYSE'
-    : '• Fin de semana: Mercados cerrados (Revisión semanal)';
+  const userRecord = await prisma.user.findUnique({
+    where: { id: targetUserId },
+    select: { enabledModules: true },
+  });
+  let activeModules: string[] = ['HABITS', 'TASKS', 'PLANNER'];
+  try {
+    if (userRecord?.enabledModules) activeModules = JSON.parse(userRecord.enabledModules);
+  } catch (e) {}
 
-  // 4. Entrenamiento Hoy
-  let trainingText = '';
-  if ([1, 2, 4, 5].includes(dayOfWeek)) {
-    trainingText = '• Gimnasio (15:00 - 17:00) — Hipertrofia y fuerza';
-  } else if ([3, 6, 0].includes(dayOfWeek)) {
-    trainingText =
-      dayOfWeek === 3
-        ? '• Salir a Correr (18:00 - 19:00) — Cardio aeróbico post-cursada'
-        : '• Salir a Correr (09:00 - 10:00) — Fondo aeróbico matutino';
-  } else {
-    trainingText = '• Descanso activo.';
+  const sections: string[] = [
+    `☀️ *Briefing Matutino - LifeFlow*`,
+    `📅 ${capitalizedDate}`,
+  ];
+
+  if (activeModules.includes('ACADEMIC') && upcomingExams.length > 0) {
+    sections.push(`🚨 *Exámenes Próximos:*\n${examsText}`);
   }
 
-  // 5. Lectura Activa
-  const currentBook = await prisma.book.findFirst({
-    where: { status: 'READING' },
-  });
-  const bookTitle = currentBook ? `'${currentBook.title}'` : `'Las Virtudes'`;
-  const readingText = `• ${bookTitle} (${currentBook?.dailyTargetMin || 30} min diarios)`;
+  sections.push(`🏛️ *Agenda de Hoy:*\n${agendaText}`);
 
-  return `☀️ *Briefing Matutino - LifeFlow*
-📅 ${capitalizedDate}
+  if (activeModules.includes('FINANCE') || activeModules.includes('TRADING')) {
+    const isWeekday = dayOfWeek >= 1 && dayOfWeek <= 5;
+    const tradingText = isWeekday
+      ? '• 10:00 - 11:00 AM: Operación protegida y bitácora de mercado'
+      : '• Fin de semana: Mercados cerrados (Revisión semanal)';
+    sections.push(`📈 *Trading:*\n${tradingText}`);
+  }
 
-🚨 *Exámenes Inminentes:*
-${examsText}
+  if (activeModules.includes('FITNESS')) {
+    let trainingText = '';
+    if ([1, 2, 4, 5].includes(dayOfWeek)) {
+      trainingText = '• Gimnasio — Hipertrofia y fuerza';
+    } else if ([3, 6, 0].includes(dayOfWeek)) {
+      trainingText = '• Salir a Correr — Fondo aeróbico';
+    } else {
+      trainingText = '• Descanso activo.';
+    }
+    sections.push(`⚡ *Entrenamiento Hoy:*\n${trainingText}`);
+  }
 
-🏛️ *Cursado y Agenda de Hoy:*
-${agendaText}
+  if (activeModules.includes('READING')) {
+    const currentBook = await prisma.book.findFirst({
+      where: { userId: targetUserId, status: 'READING' },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const bookTitle = currentBook ? `'${currentBook.title}'` : 'Sin libro activo';
+    const readingText = `• ${bookTitle} (${currentBook?.dailyTargetMin || 30} min diarios)`;
+    sections.push(`📖 *Lectura Activa:*\n${readingText}`);
+  }
 
-📈 *Trading:*
-${tradingText}
-
-⚡ *Entrenamiento Hoy:*
-${trainingText}
-
-📖 *Lectura Activa:*
-${readingText}`;
+  return sections.join('\n\n');
 }
 
 /**
- * Genera el teclado interactivo con el estado actual de los hábitos de hoy.
+ * Genera el mensaje del Ritual Dominical (22:00 hs) con link directo a planificar la semana
+ * y resumen automático de exámenes finales futuros y retiros Prop.
  */
-async function buildHabitsKeyboard() {
+export async function generateSundayRitualReminderText(userId?: string, chatId?: string | number): Promise<string> {
+  const targetUserId = await getEffectiveUserId(userId, chatId);
   const now = new Date();
-  const dayOfWeek = now.getDay();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+  const baseUrl = (process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const planUrl = `${baseUrl}/calendario?ritual=domingo`;
 
-  let definitions = await prisma.habitDefinition.findMany();
-  if (definitions.length === 0) {
-    definitions = SYSTEM_HABITS.map((h) => ({
-      id: h.key,
-      userId: null,
-      key: h.key,
-      name: h.label,
-      category: h.category as any,
-      targetDays: h.days,
-      streakDays: 0,
-      createdAt: new Date(),
-    }));
+  const user = targetUserId
+    ? await prisma.user.findUnique({
+        where: { id: targetUserId },
+        select: { name: true },
+      })
+    : null;
+  const firstName = user?.name ? user.name.trim().split(/\s+/)[0] : null;
+
+  const exams = targetUserId
+    ? await prisma.exam.findMany({
+        where: { userId: targetUserId },
+        orderBy: { date: 'asc' },
+      })
+    : [];
+
+  const upcomingExams = exams
+    .map((e) => ({
+      ...e,
+      daysLeft: getArgentinaDiffDays(e.date, now),
+    }))
+    .filter((e) => e.daysLeft >= 0)
+    .slice(0, 5);
+
+  const lines: string[] = [
+    `🌙 *Ritual Dominical (22:00 hs) — LifeFlow*`,
+    `${firstName ? `Hola *${firstName}*, es` : 'Es'} domingo por la noche en Mendoza. Tomate 5 minutos para armar tu semana entrante (cursadas, estudio mañana/tarde y bloques de trading).`,
+  ];
+
+  if (upcomingExams.length > 0) {
+    const examsList = upcomingExams
+      .map((e) => {
+        const label = e.daysLeft === 0 ? '¡Hoy!' : e.daysLeft === 1 ? 'Mañana' : `En ${e.daysLeft} días`;
+        return `• *${e.subject}* (${e.type}) — ${label}`;
+      })
+      .join('\n');
+    lines.push(`📚 *Finales y Parciales Cargados:*\n${examsList}`);
   }
 
-  const logs = await prisma.habitLog.findMany({ where: { date: startOfDay } });
+  lines.push(`👉 *Planificá tu semana ahora:*\n${planUrl}`);
+  return lines.join('\n\n');
+}
+
+/**
+ * Genera el teclado interactivo con el estado actual de los hábitos de hoy para el usuario.
+ */
+async function buildHabitsKeyboard(userId?: string, chatId?: string | number) {
+  const targetUserId = await getEffectiveUserId(userId, chatId);
+  const now = new Date();
+  const dayOfWeek = getArgentinaParts(now).dayOfWeek;
+  const todayDbDate = getArgentinaDbDate(now);
+
+  const definitions = await prisma.habitDefinition.findMany({
+    where: { userId: targetUserId },
+  });
+
+  const logs = await prisma.habitLog.findMany({
+    where: { userId: targetUserId, date: todayDbDate },
+  });
   const logMap = new Map(logs.map((l) => [l.habitKey, { completed: l.completed, isFrozen: l.isFrozen }]));
 
   // Filtrar hábitos aplicables al día de hoy
@@ -171,7 +269,12 @@ async function buildHabitsKeyboard() {
 /**
  * Parser de tareas hacia el tablero Kanban detectando el sistema por prefijo.
  */
-export async function saveTaskFromTelegram(rawInput: string): Promise<{ system: string; title: string }> {
+export async function saveTaskFromTelegram(
+  rawInput: string,
+  userId?: string,
+  chatId?: string | number
+): Promise<{ system: string; title: string }> {
+  const targetUserId = await getEffectiveUserId(userId, chatId);
   const cleanInput = rawInput
     .replace(/^\/tarea\s*/i, '')
     .replace(/^tarea:\s*/i, '')
@@ -196,6 +299,7 @@ export async function saveTaskFromTelegram(rawInput: string): Promise<{ system: 
 
   await prisma.projectTask.create({
     data: {
+      userId: targetUserId,
       title,
       system,
       status: 'TODO',
@@ -307,7 +411,7 @@ Puedes enviar mensajes rápidos sin barra:
 • _"corri"_ o _"running listo"_
 • _"lei 30 min"_ o _"lectura ok"_
 • _"trading ok"_ o _"opere"_
-• _"FitTracker: corregir tabla de pesos"_ (se guardará en Kanban)`;
+• _"LifeFlow: nueva funcionalidad"_ (se guardará en Kanban)`;
 
     await ctx.reply(helpMessage, { parse_mode: 'Markdown' });
   });
@@ -315,7 +419,8 @@ Puedes enviar mensajes rápidos sin barra:
   // 2. /hoy y /agenda
   botInstance.command(['hoy', 'agenda'], async (ctx) => {
     try {
-      const text = await generateMorningBriefingText();
+      const user = (ctx as any).lifeflowUser;
+      const text = await generateMorningBriefingText(user?.id, ctx.chat?.id);
       await ctx.reply(text, { parse_mode: 'Markdown' });
     } catch (err: any) {
       await ctx.reply(`❌ Error al consultar la agenda: ${err.message}`);
@@ -325,7 +430,8 @@ Puedes enviar mensajes rápidos sin barra:
   // 3. /habitos (Teclado Inline Interactivo)
   botInstance.command('habitos', async (ctx) => {
     try {
-      const keyboard = await buildHabitsKeyboard();
+      const user = (ctx as any).lifeflowUser;
+      const keyboard = await buildHabitsKeyboard(user?.id, ctx.chat?.id);
       await ctx.reply('⚡ *Check-In de Hábitos de Hoy*\nToca para marcar/desmarcar:', {
         parse_mode: 'Markdown',
         ...keyboard,
@@ -339,24 +445,37 @@ Puedes enviar mensajes rápidos sin barra:
   botInstance.action(/toggle_habit:(.+)/, async (ctx) => {
     try {
       const habitKey = ctx.match[1];
-      const now = new Date();
-      const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      const user = (ctx as any).lifeflowUser;
+      const targetUserId = await getEffectiveUserId(user?.id, ctx.chat?.id);
+      const targetDate = getArgentinaDbDate(new Date());
 
       const existing = await prisma.habitLog.findUnique({
-        where: { habitKey_date: { habitKey, date: targetDate } },
+        where: {
+          userId_habitKey_date: {
+            userId: targetUserId,
+            habitKey,
+            date: targetDate,
+          },
+        },
       });
 
       const nextCompleted = existing ? !existing.completed : true;
 
       await prisma.habitLog.upsert({
-        where: { habitKey_date: { habitKey, date: targetDate } },
+        where: {
+          userId_habitKey_date: {
+            userId: targetUserId,
+            habitKey,
+            date: targetDate,
+          },
+        },
         update: { completed: nextCompleted, isFrozen: false },
-        create: { habitKey, date: targetDate, completed: true, isFrozen: false },
+        create: { userId: targetUserId, habitKey, date: targetDate, completed: true, isFrozen: false },
       });
 
-      await recalculateHabitStreaks();
+      await recalculateHabitStreaks(targetUserId);
 
-      const keyboard = await buildHabitsKeyboard();
+      const keyboard = await buildHabitsKeyboard(targetUserId);
       await ctx.editMessageReplyMarkup(keyboard.reply_markup);
       await ctx.answerCbQuery(
         nextCompleted ? '✅ Hábito marcado como completado' : '⭕ Hábito marcado como pendiente'
@@ -368,7 +487,9 @@ Puedes enviar mensajes rápidos sin barra:
 
   botInstance.action('refresh_habits', async (ctx) => {
     try {
-      const keyboard = await buildHabitsKeyboard();
+      const user = (ctx as any).lifeflowUser;
+      const targetUserId = await getEffectiveUserId(user?.id, ctx.chat?.id);
+      const keyboard = await buildHabitsKeyboard(targetUserId);
       await ctx.editMessageReplyMarkup(keyboard.reply_markup);
       await ctx.answerCbQuery('Matriz de hábitos actualizada');
     } catch (err: any) {
@@ -380,14 +501,15 @@ Puedes enviar mensajes rápidos sin barra:
   botInstance.command('tarea', async (ctx) => {
     const input = ctx.message.text.replace(/^\/tarea\s*/i, '').trim();
     if (!input) {
-      await ctx.reply('⚠️ Por favor indica la tarea. Ejemplo: `/tarea FitTracker: corregir tabla de pesos`', {
+      await ctx.reply('⚠️ Por favor indica la tarea. Ejemplo: `/tarea LifeFlow: nueva funcionalidad`', {
         parse_mode: 'Markdown',
       });
       return;
     }
 
     try {
-      const { system, title } = await saveTaskFromTelegram(input);
+      const user = (ctx as any).lifeflowUser;
+      const { system, title } = await saveTaskFromTelegram(input, user?.id, ctx.chat?.id);
       await ctx.reply(
         `📋 Tarea guardada en el tablero Kanban [Sistema: ${system}]\n*${title}* (Prioridad: IMPORTANT, Status: TODO)`,
         { parse_mode: 'Markdown' }
@@ -400,26 +522,45 @@ Puedes enviar mensajes rápidos sin barra:
   // 6. /congelar [YYYY-MM-DD] [motivo]
   botInstance.command('congelar', async (ctx) => {
     const parts = ctx.message.text.replace(/^\/congelar\s*/i, '').trim().split(' ');
-    const dateInput = parts[0] || format(new Date(), 'yyyy-MM-dd');
+    const dateInput = parts[0] || getArgentinaDateStr(new Date());
     const reasonInput = parts.slice(1).join(' ') || 'Streak Freeze Programado';
 
     try {
-      const targetDate = new Date(`${dateInput}T00:00:00.000Z`);
+      const user = (ctx as any).lifeflowUser;
+      const targetUserId = await getEffectiveUserId(user?.id, ctx.chat?.id);
+
+      const targetDate = dateStrToDbDate(dateInput);
       if (isNaN(targetDate.getTime())) {
         await ctx.reply('⚠️ Formato de fecha inválido. Usar YYYY-MM-DD. Ejemplo: `/congelar 2026-11-06 Viaje`');
         return;
       }
 
-      let definitions = await prisma.habitDefinition.findMany();
+      const definitions = await prisma.habitDefinition.findMany({
+        where: { userId: targetUserId },
+      });
+
       for (const def of definitions) {
         await prisma.habitLog.upsert({
-          where: { habitKey_date: { habitKey: def.key, date: targetDate } },
+          where: {
+            userId_habitKey_date: {
+              userId: targetUserId,
+              habitKey: def.key,
+              date: targetDate,
+            },
+          },
           update: { isFrozen: true, completed: false, freezeNote: reasonInput },
-          create: { habitKey: def.key, date: targetDate, completed: false, isFrozen: true, freezeNote: reasonInput },
+          create: {
+            userId: targetUserId,
+            habitKey: def.key,
+            date: targetDate,
+            completed: false,
+            isFrozen: true,
+            freezeNote: reasonInput,
+          },
         });
       }
 
-      await recalculateHabitStreaks();
+      await recalculateHabitStreaks(targetUserId);
       await ctx.reply(`❄️ *Día ${dateInput} congelado con éxito.*\nMotivo: _${reasonInput}_\nRachas protegidas.`, {
         parse_mode: 'Markdown',
       });
@@ -436,10 +577,13 @@ Puedes enviar mensajes rápidos sin barra:
     // Ignorar comandos con barra ya procesados
     if (raw.startsWith('/')) return;
 
+    const user = (ctx as any).lifeflowUser;
+    const targetUserId = await getEffectiveUserId(user?.id, ctx.chat?.id);
+
     // A. Detectar formato de tarea: "Sistema: ..."
     if (lower.startsWith('tarea:') || /^(fittracker|lifeflow|konta|trading|bots):/i.test(lower)) {
       try {
-        const { system, title } = await saveTaskFromTelegram(raw);
+        const { system, title } = await saveTaskFromTelegram(raw, targetUserId);
         await ctx.reply(
           `📋 Tarea guardada en el tablero Kanban [Sistema: ${system}]\n*${title}* (Prioridad: IMPORTANT)`,
           { parse_mode: 'Markdown' }
@@ -468,35 +612,33 @@ Puedes enviar mensajes rápidos sin barra:
     } else if (
       lower.includes('corri') ||
       lower.includes('running listo') ||
-      lower.includes('running hecho') ||
-      lower.includes('correr ok') ||
+      lower.includes('running ok') ||
       lower.includes('sali a correr') ||
-      lower.includes('running ok')
+      lower.includes('trote')
     ) {
       habitMatchedKey = 'running';
       habitMatchedName = 'Salir a Correr';
     } else if (
-      lower.includes('trading ok') ||
-      lower.includes('trading hecho') ||
-      lower.includes('opere') ||
-      lower.includes('trading listo')
-    ) {
-      habitMatchedKey = 'trading_10am';
-      habitMatchedName = 'Operar Trading 10:00 AM';
-    } else if (
-      lower.includes('lei 30 min') ||
       lower.includes('lei') ||
-      lower.includes('lectura lista') ||
+      lower.includes('lectura ok') ||
       lower.includes('lectura hecha') ||
-      lower.includes('libro listo')
+      lower.includes('lectura lista') ||
+      lower.includes('libro leido')
     ) {
       habitMatchedKey = 'reading';
       habitMatchedName = 'Lectura de Libros';
     } else if (
-      lower.includes('despertar listo') ||
-      lower.includes('desperte 7') ||
-      lower.includes('despertar ok') ||
-      lower.includes('arriba 7')
+      lower.includes('opere') ||
+      lower.includes('trading ok') ||
+      lower.includes('sesion trading') ||
+      lower.includes('opere nyse')
+    ) {
+      habitMatchedKey = 'trading_10am';
+      habitMatchedName = 'Operar Trading 10:00 AM';
+    } else if (
+      lower.includes('desperte') ||
+      lower.includes('arriba 7am') ||
+      lower.includes('despierto')
     ) {
       habitMatchedKey = 'wake_up_7am';
       habitMatchedName = 'Despertar 07:00 AM';
@@ -512,17 +654,47 @@ Puedes enviar mensajes rápidos sin barra:
 
     if (habitMatchedKey) {
       try {
-        const now = new Date();
-        const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+        const targetDate = getArgentinaDbDate(new Date());
+        const userHabits = await prisma.habitDefinition.findMany({
+          where: { userId: targetUserId },
+        });
+        const matchedDef =
+          userHabits.find((h) => h.key === habitMatchedKey) ||
+          userHabits.find((h) => h.name.toLowerCase().includes(habitMatchedName.toLowerCase())) ||
+          userHabits.find((h) => {
+            if (habitMatchedKey === 'gym' || habitMatchedKey === 'running') return h.category === 'FITNESS';
+            if (habitMatchedKey === 'reading') return h.category === 'READING';
+            if (habitMatchedKey === 'trading_10am') return h.category === 'TRADING';
+            return false;
+          });
+
+        if (!matchedDef) {
+          await ctx.reply(
+            `⚠️ No encontré el hábito "${habitMatchedName}" en tu cuenta. Créalo en LifeFlow -> Hábitos primero.`
+          );
+          return;
+        }
 
         await prisma.habitLog.upsert({
-          where: { habitKey_date: { habitKey: habitMatchedKey, date: targetDate } },
+          where: {
+            userId_habitKey_date: {
+              userId: targetUserId,
+              habitKey: matchedDef.key,
+              date: targetDate,
+            },
+          },
           update: { completed: true, isFrozen: false },
-          create: { habitKey: habitMatchedKey, date: targetDate, completed: true, isFrozen: false },
+          create: {
+            userId: targetUserId,
+            habitKey: matchedDef.key,
+            date: targetDate,
+            completed: true,
+            isFrozen: false,
+          },
         });
 
-        await recalculateHabitStreaks();
-        await ctx.reply(`✅ Hábito *[${habitMatchedName}]* registrado con éxito.`, {
+        await recalculateHabitStreaks(targetUserId);
+        await ctx.reply(`✅ Hábito *[${matchedDef.name}]* registrado con éxito.`, {
           parse_mode: 'Markdown',
         });
       } catch (err: any) {
@@ -563,6 +735,47 @@ export function initTelegramBot(): void {
     console.error('[Telegram Bot] Error inicializando cron job:', err.message);
   }
 
+  // 1b. Programar Ritual Dominical automático los domingos a las 22:00 (America/Argentina/Mendoza)
+  try {
+    sundayRitualCronJob = cron.schedule(
+      '0 22 * * 0',
+      async () => {
+        console.log('[Telegram Bot] 🌙 Disparando Ritual Dominical programado (Domingo 22:00 ART)...');
+        try {
+          if (!bot) return;
+          const recipients = await prisma.user.findMany({
+            where: {
+              telegramChatId: { not: null },
+              OR: [{ plan: 'PRO' }, { role: 'ADMIN' }],
+            },
+            select: { id: true, telegramChatId: true },
+          });
+
+          const sentChats = new Set<string>();
+          for (const rec of recipients) {
+            if (!rec.telegramChatId) continue;
+            const msg = await generateSundayRitualReminderText(rec.id, rec.telegramChatId);
+            await bot.telegram.sendMessage(rec.telegramChatId, msg, { parse_mode: 'Markdown' });
+            sentChats.add(rec.telegramChatId);
+            console.log('[Telegram Bot] Recordatorio Ritual Dominical entregado a:', rec.telegramChatId);
+          }
+
+          if (chatId && chatId !== 'tu_chat_id_aqui' && !sentChats.has(chatId)) {
+            const fallbackMsg = await generateSundayRitualReminderText(undefined, chatId);
+            await bot.telegram.sendMessage(chatId, fallbackMsg, { parse_mode: 'Markdown' });
+            console.log('[Telegram Bot] Recordatorio Ritual Dominical entregado a fallback chat:', chatId);
+          }
+        } catch (err: any) {
+          console.error('[Telegram Bot] Error enviando recordatorio Ritual Dominical:', err.message);
+        }
+      },
+      { timezone: ARG_TIMEZONE }
+    );
+    console.log('[Telegram Bot] Cron job de Ritual Dominical programado (0 22 * * 0 America/Argentina/Mendoza)');
+  } catch (err: any) {
+    console.error('[Telegram Bot] Error inicializando cron job Ritual Dominical:', err.message);
+  }
+
   // 2. Si no hay token configurado, registrar advertencia y entrar en modo standby no bloqueante
   if (!token || token === 'tu_token_aqui') {
     console.warn('[Telegram Bot] Advertencia: TELEGRAM_BOT_TOKEN no configurado en .env.');
@@ -596,6 +809,9 @@ export function stopTelegramBot(signal: string = 'SIGINT'): void {
   if (cronJob) {
     cronJob.stop();
   }
+  if (sundayRitualCronJob) {
+    sundayRitualCronJob.stop();
+  }
   if (bot) {
     try {
       console.log(`[Telegram Bot] Deteniendo bot de Telegram (${signal})...`);
@@ -609,12 +825,25 @@ export function stopTelegramBot(signal: string = 'SIGINT'): void {
 /**
  * Helper para disparar o probar el briefing matutino manualmente (por ejemplo vía API).
  */
-export async function sendMorningBriefing(targetChatId?: string) {
-  const briefing = await generateMorningBriefingText();
+export async function sendMorningBriefing(targetChatId?: string, userId?: string) {
+  const briefing = await generateMorningBriefingText(userId, targetChatId);
   const id = targetChatId || process.env.TELEGRAM_CHAT_ID;
   if (bot && id && id !== 'tu_chat_id_aqui') {
     await bot.telegram.sendMessage(id, briefing, { parse_mode: 'Markdown' });
     return { success: true, message: 'Briefing enviado exitosamente a Telegram', text: briefing };
   }
   return { success: true, message: 'Briefing generado correctamente (Bot en modo standby)', text: briefing };
+}
+
+/**
+ * Helper para disparar o probar el recordatorio del Ritual Dominical manualmente.
+ */
+export async function sendSundayRitualReminder(targetChatId?: string, userId?: string) {
+  const text = await generateSundayRitualReminderText(userId, targetChatId);
+  const id = targetChatId || process.env.TELEGRAM_CHAT_ID;
+  if (bot && id && id !== 'tu_chat_id_aqui') {
+    await bot.telegram.sendMessage(id, text, { parse_mode: 'Markdown' });
+    return { success: true, message: 'Recordatorio Ritual Dominical enviado a Telegram', text };
+  }
+  return { success: true, message: 'Recordatorio generado correctamente (Bot en modo standby)', text };
 }

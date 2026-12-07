@@ -1,3 +1,5 @@
+process.env.TZ = process.env.TZ || 'America/Argentina/Mendoza';
+
 import path from 'path';
 import fs from 'fs';
 import express from 'express';

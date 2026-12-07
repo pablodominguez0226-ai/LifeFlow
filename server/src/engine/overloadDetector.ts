@@ -1,7 +1,7 @@
 import { OverloadReport, OverloadLevel, UserConstraints } from './types';
 
 export interface WeeklyHoursInput {
-  classHours: number; // Paradigmas (6h) + Sistemas (4h) + Economía (2.5h) = 12.5h
+  classHours: number; // Cursado semanal (ej: 12.5h)
   requiredStudyHours: number; // calculated from active tasks / exam proximity
   gymHours: number; // 4 sessions x 2.25h = 9h
   sportHours: number; // Rugby (3.5h) + Futbol (2.5h) = 6h
@@ -63,7 +63,7 @@ export class OverloadDetector {
     // Apply deterministic sacrifice rules when level is ALTA or EXCESIVA
     if (level === 'ALTA' || level === 'EXCESIVA') {
       recommendations.push('Mantener el sueño de 7-8 horas como prioridad no negociable.');
-      recommendations.push('Proteger la asistencia a cursadas obligatorias y consulta de Diseño.');
+      recommendations.push('Proteger la asistencia a cursadas obligatorias y clases de consulta.');
 
       // Sacrifice Rule 1: Rugby (Tuesday)
       // Rugby consumes ~3.5 hours including travel (departure 19:30, match 21:00)

@@ -1,40 +1,91 @@
-import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { Response } from 'express';
+import { prisma } from '../db';
+import { AuthenticatedRequest } from '../middlewares/authMiddleware';
+import {
+  getArgentinaDateString,
+  getArgentinaParts,
+  getArgentinaWeekMondayStr,
+  addDaysToDateStr,
+  dateStrToDbDate,
+  extractCalendarDateStr,
+} from '../utils/date.util';
+import { serializeBookWithArgentinaDailyProgress } from './books.controller';
+import { serializeHabitDefinition } from './habits.controller';
 
-const prisma = new PrismaClient();
-
-export async function getHabitsOverview(req: Request, res: Response) {
+export async function getHabitsOverview(req: AuthenticatedRequest, res: Response) {
   try {
-    const definitions = await prisma.habitDefinition.findMany({ orderBy: { createdAt: 'asc' } });
-    
-    // Semana actual: Lun 2/11 al Dom 8/11
-    const weekStart = new Date("2026-11-02T00:00:00Z");
-    const weekEnd = new Date("2026-11-08T23:59:59Z");
-    const today = new Date("2026-11-04T00:00:00Z");
+    const userId = req.userId || req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: 'No autenticado' });
+    }
 
-    const logs = await prisma.habitLog.findMany({
-      where: { date: { gte: weekStart, lte: weekEnd } }
-    });
+    const now = new Date();
+    const todayStr = getArgentinaDateString(now);
+    const argParts = getArgentinaParts(now);
 
-    const todayDayOfWeek = 3; // Miércoles
+    const [definitions, allLogs, routines] = await Promise.all([
+      prisma.habitDefinition.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.habitLog.findMany({
+        where: { userId },
+        orderBy: { date: 'desc' },
+      }),
+      prisma.fixedRoutine.findMany({
+        where: { userId },
+        select: { title: true },
+      }),
+    ]);
 
-    // Formatear grilla semanal y métricas
-    const matrix = definitions.map(h => {
-      const weekDays = [1, 2, 3, 4, 5, 6, 0].map(dayNum => {
+    if (definitions.length === 0) {
+      return res.status(200).json({
+        activeHabitsCount: 0,
+        todayCompletedCount: 0,
+        todayTotalCount: 0,
+        maxStreakDays: 0,
+        weeklyConsistency: 0,
+        todayDate: todayStr,
+        todayDayOfWeek: argParts.dayOfWeek,
+        checkInToday: [],
+        matrix: [],
+        habits: [],
+      });
+    }
+
+    const mondayStr = getArgentinaWeekMondayStr(now, false);
+    const todayDayOfWeek = argParts.dayOfWeek;
+    const routineTitleSet = new Set(routines.map((r) => r.title.trim().toLowerCase()));
+
+    const logsByKey = new Map<string, typeof allLogs>();
+    for (const log of allLogs) {
+      const list = logsByKey.get(log.habitKey) || [];
+      list.push(log);
+      logsByKey.set(log.habitKey, list);
+    }
+
+    const serializedHabits = definitions.map((h) =>
+      serializeHabitDefinition(h, logsByKey.get(h.key) || [], routineTitleSet, todayStr)
+    );
+    const serializedMap = new Map(serializedHabits.map((sh) => [sh.id, sh]));
+
+    // Formatear grilla semanal y métricas en UTC-3 (Argentina)
+    const matrix = definitions.map((h) => {
+      const sh = serializedMap.get(h.id)!;
+      const habitLogs = logsByKey.get(h.key) || [];
+      const logByDate = new Map(habitLogs.map((l) => [extractCalendarDateStr(l.date), l]));
+
+      const weekDays = [1, 2, 3, 4, 5, 6, 0].map((dayNum) => {
         const offset = dayNum === 0 ? 6 : dayNum - 1;
-        const curDate = new Date(weekStart);
-        curDate.setDate(curDate.getDate() + offset);
-
-        const log = logs.find(l => 
-          l.habitKey === h.key && 
-          new Date(l.date).toISOString().split('T')[0] === curDate.toISOString().split('T')[0]
-        );
+        const curDateStr = addDaysToDateStr(mondayStr, offset);
+        const log = logByDate.get(curDateStr);
 
         return {
           dayOfWeek: dayNum,
-          date: curDate.toISOString().split('T')[0],
+          date: curDateStr,
           isTarget: h.targetDays.includes(dayNum),
-          completed: log ? log.completed : false
+          completed: log ? log.completed : false,
+          isFrozen: log ? Boolean(log.isFrozen) : false,
         };
       });
 
@@ -43,61 +94,122 @@ export async function getHabitsOverview(req: Request, res: Response) {
         key: h.key,
         name: h.name,
         category: h.category,
-        streakDays: h.streakDays,
+        frequency: sh.frequency,
+        preferredTime: sh.preferredTime,
+        durationMinutes: sh.durationMinutes,
+        streakDays: sh.currentStreak,
+        currentStreak: sh.currentStreak,
+        completedToday: sh.completedToday,
+        hasFixedRoutine: sh.hasFixedRoutine,
         targetDays: h.targetDays,
-        weekDays
+        last7Days: sh.last7Days,
+        weekDays,
       };
     });
 
-    const habitsToday = matrix.filter(h => h.targetDays.includes(todayDayOfWeek));
-    const completedToday = habitsToday.filter(h => h.weekDays.find(d => d.dayOfWeek === todayDayOfWeek)?.completed).length;
+    const habitsToday = matrix.filter((h) => h.targetDays.includes(todayDayOfWeek));
+    const completedToday = habitsToday.filter(
+      (h) => h.weekDays.find((d) => d.dayOfWeek === todayDayOfWeek)?.completed
+    ).length;
+
+    const maxStreak = serializedHabits.length > 0
+      ? Math.max(...serializedHabits.map((d) => d.currentStreak), 0)
+      : 0;
 
     return res.status(200).json({
       activeHabitsCount: definitions.length,
       todayCompletedCount: completedToday,
       todayTotalCount: habitsToday.length,
-      maxStreakDays: Math.max(...definitions.map(d => d.streakDays), 0),
-      weeklyConsistency: 85,
-      checkInToday: habitsToday.map(h => ({
+      maxStreakDays: maxStreak,
+      weeklyConsistency: habitsToday.length > 0 ? Math.round((completedToday / habitsToday.length) * 100) : 0,
+      todayDate: todayStr,
+      todayDayOfWeek,
+      checkInToday: habitsToday.map((h) => ({
+        id: h.id,
         key: h.key,
         name: h.name,
-        completed: h.weekDays.find(d => d.dayOfWeek === todayDayOfWeek)?.completed || false
+        category: h.category,
+        frequency: h.frequency,
+        targetDays: h.targetDays,
+        preferredTime: h.preferredTime,
+        durationMinutes: h.durationMinutes,
+        streakDays: h.currentStreak,
+        currentStreak: h.currentStreak,
+        hasFixedRoutine: h.hasFixedRoutine,
+        completed: h.weekDays.find((d) => d.dayOfWeek === todayDayOfWeek)?.completed || false,
       })),
-      matrix
+      matrix,
+      habits: serializedHabits,
     });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }
 }
 
-export async function getBooksOverview(req: Request, res: Response) {
+export async function getBooksOverview(req: AuthenticatedRequest, res: Response) {
   try {
-    const reading = await prisma.book.findFirst({ where: { status: 'READING' } });
-    const queued = await prisma.book.findMany({ where: { status: 'QUEUED' }, orderBy: { createdAt: 'asc' } });
-    return res.status(200).json({ currentBook: reading, queuedBooks: queued });
+    const userId = req.userId || req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: 'No autenticado' });
+    }
+
+    const [reading, queued, finished] = await Promise.all([
+      prisma.book.findFirst({
+        where: { userId, status: 'READING' },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      prisma.book.findMany({
+        where: { userId, status: 'QUEUED' },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.book.findMany({
+        where: { userId, status: 'FINISHED' },
+        orderBy: { updatedAt: 'desc' },
+      }),
+    ]);
+
+    const now = new Date();
+    return res.status(200).json({
+      currentBook: serializeBookWithArgentinaDailyProgress(reading, now),
+      queuedBooks: queued.map((b) => serializeBookWithArgentinaDailyProgress(b, now)),
+      finishedBooks: finished.map((b) => serializeBookWithArgentinaDailyProgress(b, now)),
+    });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }
 }
 
-export async function startReadingBook(req: Request, res: Response) {
+export async function startReadingBook(req: AuthenticatedRequest, res: Response) {
   try {
+    const userId = req.userId || req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: 'No autenticado' });
+    }
+
     const { bookId } = req.body;
-    if (!bookId) return res.status(400).json({ error: "bookId requerido" });
+    if (!bookId) return res.status(400).json({ error: 'bookId requerido' });
 
-    // Pasar cualquier libro activo a cola
+    const existing = await prisma.book.findFirst({
+      where: { id: bookId, userId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Libro no encontrado en tu biblioteca' });
+    }
+
     await prisma.book.updateMany({
-      where: { status: "READING" },
-      data: { status: "QUEUED" }
+      where: { userId, status: 'READING' },
+      data: { status: 'QUEUED' },
     });
 
-    // Activar el libro seleccionado
     const activated = await prisma.book.update({
       where: { id: bookId },
-      data: { status: "READING" }
+      data: { status: 'READING' },
     });
 
-    return res.status(200).json({ success: true, book: activated });
+    return res.status(200).json({
+      success: true,
+      book: serializeBookWithArgentinaDailyProgress(activated),
+    });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }

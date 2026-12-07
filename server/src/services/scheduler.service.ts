@@ -110,12 +110,13 @@ export class SchedulerService {
   /**
    * Ordena rutinas fijas del día (despertar 07:00, cursado, trading 10:00, gym)
    * y extrae ventanas libres >= 45 minutos dentro del horario operativo [dayStartHour, dayEndHour].
+   * Por defecto arranca a las 07:30 AM (nunca antes de las 07:30 AM).
    */
   public static findFreeWindows(
     dayDate: Date | string,
     routines: RoutineInput[],
-    dayStartHour = 7,
-    dayEndHour = 23
+    dayStartHour = 7.5,
+    dayEndHour = 22
   ): TimeWindow[] {
     const targetDate = new Date(dayDate);
     const year = targetDate.getFullYear();
@@ -123,8 +124,17 @@ export class SchedulerService {
     const day = targetDate.getDate();
     const targetDayOfWeek = targetDate.getDay();
 
-    const dayStart = new Date(year, month, day, dayStartHour, 0, 0, 0);
-    const dayEnd = new Date(year, month, day, dayEndHour, 0, 0, 0);
+    // Asegurar que el día nunca comience antes de las 07:00 AM (por defecto 07:30 AM)
+    const safeStartHour = Math.max(7.0, typeof dayStartHour === 'number' ? dayStartHour : 7.5);
+    const safeEndHour = Math.max(safeStartHour + 1, Math.min(23, typeof dayEndHour === 'number' ? dayEndHour : 22));
+
+    const sHour = Math.floor(safeStartHour);
+    const sMinute = Math.round((safeStartHour % 1) * 60);
+    const dayStart = new Date(year, month, day, sHour, sMinute, 0, 0);
+
+    const eHour = Math.floor(safeEndHour);
+    const eMinute = Math.round((safeEndHour % 1) * 60);
+    const dayEnd = new Date(year, month, day, eHour, eMinute, 0, 0);
 
     // Filtrar rutinas correspondientes al día de la semana si está definido
     const dayRoutines = routines.filter((r) => {
@@ -319,7 +329,7 @@ export class SchedulerService {
 
       allocatedSlots.push({
         title: `Estudio Profundo: ${bestSubject}`,
-        category: Category.STUDY_DEEP,
+        category: Category.ACADEMIC,
         subject: bestSubject,
         start: slot.start,
         end: slot.end,
@@ -339,13 +349,20 @@ export class SchedulerService {
    */
   public static async scheduleDailyStudy(
     dayDate: Date | string,
-    weeklyPlanId?: string
+    weeklyPlanId?: string,
+    userId?: string
   ) {
     const targetDate = new Date(dayDate);
 
-    // Obtener exámenes y rutinas fijas desde PostgreSQL
-    const exams = await prisma.exam.findMany();
-    const routines = await prisma.fixedRoutine.findMany();
+    let targetUserId = userId;
+    if (!targetUserId) {
+      const admin = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+      targetUserId = admin?.id || '';
+    }
+
+    // Obtener exámenes y rutinas fijas desde PostgreSQL filtrados por usuario
+    const exams = await prisma.exam.findMany({ where: { userId: targetUserId } });
+    const routines = await prisma.fixedRoutine.findMany({ where: { userId: targetUserId } });
 
     const priorities = this.calculateExamPriorities(exams, targetDate);
     const windows = this.findFreeWindows(targetDate, routines);
@@ -370,9 +387,10 @@ export class SchedulerService {
     }
 
     // Persistir PlannedSlots en base de datos
-    if (studySlots.length > 0 && planId) {
+    if (studySlots.length > 0 && planId && targetUserId) {
       await prisma.plannedSlot.createMany({
         data: studySlots.map((slot) => ({
+          userId: targetUserId!,
           weeklyPlanId: planId!,
           title: slot.title,
           category: slot.category,

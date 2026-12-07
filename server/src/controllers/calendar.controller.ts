@@ -59,11 +59,16 @@ const weekdayMap: Record<number, ICalWeekday> = {
 /**
  * Exporta el feed dinámico iCalendar (RFC 5545) con exámenes, bloques planificados
  * y rutinas fijas para sincronización en tiempo real con Google Calendar / Apple Calendar.
+ * Requiere autenticación estricta: sólo exporta datos pertenecientes al usuario actual.
  */
 export async function exportCalendarFeed(req: Request, res: Response) {
   try {
     const authReq = req as AuthenticatedRequest;
-    const targetUserId = authReq.userId;
+    const targetUserId = authReq.userId || authReq.user?.id;
+
+    if (!targetUserId) {
+      return res.status(401).json({ error: 'Autenticación requerida para acceder al calendario' });
+    }
 
     const calendar = ical({
       name: 'LifeFlow Agenda',
@@ -76,11 +81,9 @@ export async function exportCalendarFeed(req: Request, res: Response) {
       },
     });
 
-    const userWhere = targetUserId ? { OR: [{ userId: targetUserId }, { userId: null }] } : {};
-
-    // 1. Todos los Exam ordenados por fecha
+    // 1. Exámenes exclusivos del usuario
     const exams = await prisma.exam.findMany({
-      where: userWhere,
+      where: { userId: targetUserId },
       orderBy: { date: 'asc' },
     });
 
@@ -99,7 +102,7 @@ export async function exportCalendarFeed(req: Request, res: Response) {
       });
     }
 
-    // 2. Todos los PlannedSlot del WeeklyPlan activo (y de las últimas 2 semanas para mantener histórico)
+    // 2. PlannedSlot del usuario activo (y de las últimas 2 semanas)
     const twoWeeksAgo = subWeeks(new Date(), 2);
     const activeOrRecentPlans = await prisma.weeklyPlan.findMany({
       where: {
@@ -114,14 +117,12 @@ export async function exportCalendarFeed(req: Request, res: Response) {
     const planIds = activeOrRecentPlans.map((p) => p.id);
 
     const slotWhere: any = {
+      userId: targetUserId,
       OR: [
         { weeklyPlanId: { in: planIds } },
         { start: { gte: twoWeeksAgo } },
       ],
     };
-    if (targetUserId) {
-      slotWhere.AND = [{ OR: [{ userId: targetUserId }, { userId: null }] }];
-    }
 
     const slots = await prisma.plannedSlot.findMany({
       where: slotWhere,
@@ -140,9 +141,9 @@ export async function exportCalendarFeed(req: Request, res: Response) {
         });
       }
     } else {
-      // 3. Las FixedRoutine registradas para poblar eventos recurrentes si no hay slots generados
+      // 3. Rutinas fijas del usuario si no hay slots generados
       const routines = await prisma.fixedRoutine.findMany({
-        where: userWhere,
+        where: { userId: targetUserId },
       });
       const baseMonday = startOfWeek(new Date(), { weekStartsOn: 1 });
 

@@ -63,13 +63,13 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
   const [formData, setFormData] = useState({
     dayOfWeek: 1,
     title: '',
-    category: 'ACADEMIA',
+    category: 'WORK',
     startTime: '08:00',
     endTime: '11:00',
     flexibility: 'FIJA',
     isFixed: true,
     energyLevel: 'ALTA',
-    location: 'Facultad',
+    location: '',
     justification: '',
     notes: '',
     isActive: true,
@@ -104,13 +104,13 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
     setFormData({
       dayOfWeek: selectedDayFilter === 'ALL' ? 1 : selectedDayFilter,
       title: '',
-      category: 'ACADEMIA',
+      category: 'WORK',
       startTime: '08:00',
       endTime: '11:00',
       flexibility: 'FIJA',
       isFixed: true,
       energyLevel: 'ALTA',
-      location: 'Facultad',
+      location: '',
       justification: '',
       notes: '',
       isActive: true,
@@ -204,14 +204,25 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
 
   const getCategoryColor = (cat: string) => {
     switch (cat) {
+      case 'ACADEMIC':
       case 'ACADEMIA':
-        return 'bg-[#18181B] text-zinc-200 border-[#27272A]';
+        return 'bg-[#18181B] text-purple-300 border-[#27272A]';
+      case 'WORK':
+        return 'bg-[#18181B] text-sky-300 border-[#27272A]';
+      case 'PROJECTS':
+        return 'bg-[#18181B] text-cyan-300 border-[#27272A]';
+      case 'FITNESS':
       case 'GIMNASIO':
-        return 'bg-[#18181B] text-zinc-300 border-[#27272A]';
       case 'DEPORTE':
         return 'bg-[#0A2613] text-emerald-300 border-[#165E30]';
+      case 'READING':
       case 'LECTURA':
-        return 'bg-[#18181B] text-zinc-300 border-[#27272A]';
+        return 'bg-[#18181B] text-amber-300 border-[#27272A]';
+      case 'HOBBIES':
+        return 'bg-[#18181B] text-rose-300 border-[#27272A]';
+      case 'REST':
+      case 'DESCANSO':
+        return 'bg-[#18181B] text-indigo-300 border-[#27272A]';
       default:
         return 'bg-[#121215] text-zinc-400 border-[#27272A]';
     }
@@ -386,12 +397,13 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
                       onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                       className="w-full bg-[#09090B] border border-[#27272A] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-zinc-500"
                     >
-                      <option value="ACADEMIA">Academia (Cursada/Consulta)</option>
-                      <option value="GIMNASIO">Gimnasio</option>
-                      <option value="DEPORTE">Deporte (Fútbol/Rugby)</option>
-                      <option value="LECTURA">Lectura</option>
-                      <option value="PERSONAL">Personal / Buffer</option>
-                      <option value="DESCANSO">Descanso</option>
+                      <option value="WORK">Trabajo / Empleo</option>
+                      <option value="ACADEMIC">Estudio / Cursada</option>
+                      <option value="PROJECTS">Proyectos / Deep Work</option>
+                      <option value="FITNESS">Entrenamiento / Salud</option>
+                      <option value="READING">Lectura</option>
+                      <option value="HOBBIES">Pasatiempos / Personal</option>
+                      <option value="REST">Descanso / Buffer</option>
                     </select>
                   </div>
 
@@ -448,7 +460,7 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2">
+                <div className="pt-2">
                   <div className="flex items-center gap-2">
                     <input
                       type="checkbox"
@@ -461,33 +473,33 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
                       Bloqueo estricto (isFixed = true)
                     </label>
                   </div>
+                </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsEditing(false)}
-                      className="px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-white bg-[#121215] border border-[#27272A] cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="px-4 py-1.5 bg-white hover:bg-[#E4E4E7] text-zinc-950 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 flex items-center gap-1.5 shadow-sm cursor-pointer"
-                    >
-                      {submitting ? (
-                        <>
-                          <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                          <span>Guardando...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-zinc-950" />
-                          <span>Guardar Horario</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                <div className="flex justify-end gap-3 mt-4 pt-3 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(false)}
+                    className="px-4 py-2 rounded-xl text-xs text-zinc-400 hover:text-white bg-[#121215] border border-[#27272A] cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-4 py-2 bg-white hover:bg-[#E4E4E7] text-zinc-950 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    {submitting ? (
+                      <>
+                        <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Guardando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-zinc-950" />
+                        <span>Guardar Horario</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </form>
             </div>
@@ -600,7 +612,7 @@ export const RecurringRulesModal: React.FC<RecurringRulesModalProps> = ({
         {/* Modal Footer */}
         <div className="shrink-0 pt-4 border-t border-zinc-800 px-4 sm:px-6 pb-4 bg-[#121215] flex items-center justify-between">
           <span className="text-[11px] text-zinc-500 font-mono">
-            {rules.filter((r) => r.isActive).length} reglas activas configuradas
+            {rules.length} reglas activas configuradas
           </span>
           <button
             onClick={onClose}

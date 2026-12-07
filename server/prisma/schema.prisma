@@ -25,10 +25,12 @@ enum SubscriptionStatus {
 }
 
 enum Category {
-  ACADEMIC_CLASS
-  STUDY_DEEP
+  ACADEMIC
+  WORK
+  PROJECTS
   TRADING
-  GYM
+  FITNESS
+  HOBBIES
   READING
   PERSONAL
   REST
@@ -42,18 +44,28 @@ enum SlotStatus {
 }
 
 model User {
-  id               String            @id @default(uuid())
-  email            String            @unique
-  name             String?
-  passwordHash     String?
-  googleId         String?           @unique
-  role             Role              @default(USER)
-  plan             PlanTier          @default(FREE)
-  telegramChatId   String?           @unique
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  id                      String            @id @default(uuid())
+  email                   String            @unique
+  name                    String?
+  passwordHash            String?
+  googleId                String?           @unique
+  role                    Role              @default(USER)
+  plan                    PlanTier          @default(FREE)
+  proExpiresAt            DateTime?
+  telegramChatId          String?           @unique
+  hasCompletedOnboarding  Boolean           @default(false)
+  profileContext         String?  // Rubro y objetivos del usuario
+  workDescription        String?  // De qué trabaja o a qué se dedica
+  hobbies                String?  // Pasatiempos, deportes o intereses personales
+  enabledModules         String   @default("[\"HABITS\",\"TASKS\",\"PLANNER\"]") // JSON array con módulos activos: WORK, ACADEMIC, HOBBIES, FITNESS, READING, FINANCE
+  customAiProvider       String?  // "GEMINI" | "OPENAI" | null
+  customAiApiKey         String?  // API Key propia del usuario (opcional)
+  freeAiGenerationsUsed  Int      @default(0)
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
 
   subscription     Subscription?
+  manualPayments   ManualPayment[]
   habitDefinitions HabitDefinition[]
   habitLogs        HabitLog[]
   books            Book[]
@@ -61,6 +73,11 @@ model User {
   exams            Exam[]
   plannedSlots     PlannedSlot[]
   fixedRoutines    FixedRoutine[]
+  customModules    CustomModule[]
+  moduleRequests   ModuleRequest[]
+  walletAssets     WalletAsset[]
+  propAccounts     PropAccount[]
+  tradeLogs        TradeLog[]
 }
 
 model Subscription {
@@ -79,8 +96,8 @@ model Subscription {
 
 model Exam {
   id        String   @id @default(uuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   subject   String
   type      String
   date      DateTime
@@ -90,14 +107,16 @@ model Exam {
 
 model FixedRoutine {
   id         String   @id @default(uuid())
-  userId     String?
-  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   title      String
   category   Category
   dayOfWeek  Int
   startTime  String
   endTime    String
   isFlexible Boolean  @default(false)
+
+  @@unique([userId, dayOfWeek, startTime])
 }
 
 model WeeklyPlan {
@@ -111,31 +130,36 @@ model WeeklyPlan {
 
 model PlannedSlot {
   id           String     @id @default(uuid())
-  userId       String?
-  user         User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   weeklyPlanId String
   weeklyPlan   WeeklyPlan @relation(fields: [weeklyPlanId], references: [id], onDelete: Cascade)
   title        String
   category     Category
   subject      String?
+  dayOfWeek    Int?
+  startTime    String?
   start        DateTime
   end          DateTime
   status       SlotStatus @default(PENDING)
   isAutoSlot   Boolean    @default(false)
+
+  @@unique([userId, dayOfWeek, startTime])
 }
 
 model HabitLog {
-  id         String   @id @default(uuid())
-  userId     String?
-  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String           @id @default(uuid())
+  userId     String
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   habitKey   String
-  date       DateTime @db.Date
-  completed  Boolean  @default(true)
-  isFrozen   Boolean  @default(false) // Indica si el día fue congelado por viaje/descanso
+  habit      HabitDefinition? @relation(fields: [userId, habitKey], references: [userId, key], onDelete: Cascade)
+  date       DateTime         @db.Date
+  completed  Boolean          @default(true)
+  isFrozen   Boolean          @default(false) // Indica si el día fue congelado por viaje/descanso
   freezeNote String?                   // Ej: "Viaje a Malargüe", "Feriado"
-  createdAt  DateTime @default(now())
+  createdAt  DateTime         @default(now())
 
-  @@unique([habitKey, date])
+  @@unique([userId, habitKey, date])
 }
 
 model AcademicProgress {
@@ -154,40 +178,167 @@ model AcademicSubject {
 }
 
 model HabitDefinition {
-  id         String   @id @default(uuid())
-  userId     String?
-  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  key        String   @unique
-  name       String
-  category   Category
-  targetDays Int[]    // [1,2,3,4,5] etc.
-  streakDays Int      @default(0)
-  createdAt  DateTime @default(now())
+  id              String     @id @default(uuid())
+  userId          String
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key             String
+  name            String
+  category        Category   @default(PERSONAL)
+  frequency       String     @default("DAILY") // DAILY | WEEKDAYS | CUSTOM
+  targetDays      Int[]      // [1,2,3,4,5] etc.
+  preferredTime   String?    // Ej. "08:00"
+  durationMinutes Int        @default(0)
+  streakDays      Int        @default(0)
+  logs            HabitLog[]
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @default(now()) @updatedAt
+
+  @@unique([userId, key])
 }
 
 model Book {
-  id             String   @id @default(uuid())
-  userId         String?
-  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  title          String
-  author         String
-  totalPages     Int
-  currentPage    Int      @default(0)
-  status         String   @default("READING") // READING, QUEUED, FINISHED
-  category       String   @default("Técnico")
-  dailyTargetMin Int      @default(30)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String    @id @default(uuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title            String
+  author           String
+  totalPages       Int
+  currentPage      Int       @default(0)
+  pagesReadToday   Int       @default(0)
+  lastProgressDate DateTime? @db.Date
+  status           String    @default("READING") // READING, QUEUED, FINISHED
+  category         String    @default("Técnico")
+  dailyTargetMin   Int       @default(30)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 }
 
 model ProjectTask {
   id        String   @id @default(uuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   title     String
   system    String   @default("General") // LifeFlow, FitTracker, Konta, Trading/Bots, etc.
   status    String   @default("TODO")    // TODO, IN_PROGRESS, DONE
   priority  String   @default("IMPORTANT")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  CRYPTO_USDT_TRC20
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model ManualPayment {
+  id         String        @id @default(uuid())
+  userId     String
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  method     PaymentMethod
+  amountUsd  Float
+  reference  String
+  status     PaymentStatus @default(PENDING)
+  reviewedAt DateTime?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+}
+
+model CustomModule {
+  id          String              @id @default(uuid())
+  userId      String
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String              // Ej: "Clientes", "Entrenamiento", "Vehículos", "Finanzas"
+  icon        String              @default("folder")
+  color       String              @default("#3b82f6")
+  schemaJson  String              // JSON array de campos: [{ key, label, type: "TEXT"|"NUMBER"|"DATE"|"NOTE"|"CHECKBOX", required: boolean }]
+  items       CustomModuleItem[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model CustomModuleItem {
+  id             String       @id @default(uuid())
+  moduleId       String
+  module         CustomModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  userId         String
+  dataJson       String       // JSON con los valores cargados según schemaJson
+  dueDate        DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+}
+
+model ModuleRequest {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String   // Nombre del módulo o mejora solicitada
+  description String   // Qué datos, fechas, notas o automatizaciones necesita
+  status      String   @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | REJECTED
+  adminReply  String?  // Respuesta o aviso del admin al usuario
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model WalletAsset {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String   // Ej: "BTC Cold/Spot", "USDT Bitso", "Banco Galicia", "Mercado Pago"
+  assetType  String   // CRYPTO | BANK | WALLET | INVESTMENT
+  symbol     String   // Ej: "BTC", "USDT", "ARS", "USD", "SPY"
+  amount     Float    // Cantidad nominal (ej. 0.15 BTC o 1500 USDT)
+  usdValue   Float    // Valuación estimada en USD
+  platform   String   // Ej: "Bitso", "Binance", "Ledger", "Galicia", "IBKR"
+  isInvested Boolean  @default(false) // true = invertido/rindiendo, false = liquidez disponible
+  apyPercent Float?   // APY estimado % anual (ej. 4.5, 32.0)
+  yieldType  String?  @default("NONE") // STAKING | FCI_RENDIMIENTO | FLEXIBLE | NONE
+  apyOrNote  String?  // Ej: "Staking 4%", "Liquidez inmediata", "Plazo fijo"
+  updatedAt  DateTime @updatedAt
+}
+
+model PropAccount {
+  id               String     @id @default(uuid())
+  userId           String
+  user             User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountType      String     @default("PROP_FIRM") // REAL | PROP_FIRM
+  firmName         String     // Alias de cuenta o Prop Firm (Ej: "FTMO", "Binance Futuros", "Exness")
+  brokerOrPlatform String?    // Ej: "Bitso", "Binance Futuros", "Bybit", "IBKR", "Exness", "FTMO"
+  initialDeposit   Float?     // Capital inicial depositado en cuenta real para ROI %
+  currency         String     @default("USD") // USD | USDT | ARS
+  accountSize      Float      // Tamaño de cuenta nocional (Prop) o capital base (Real)
+  currentBalance   Float
+  phase            String?    @default("PHASE_1") // PHASE_1 | PHASE_2 | FUNDED | BREACHED | LIVE_REAL
+  profitTarget     Float?     // Meta en USD
+  maxDrawdown      Float?     // Drawdown máximo permitido en USD
+  nextPayoutDate   DateTime?  // Próxima fecha habilitada de retiro
+  payoutNotes      String?    // Reglas de retiro / notas
+  trades           TradeLog[]
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+}
+
+model TradeLog {
+  id            String       @id @default(uuid())
+  userId        String
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId     String?
+  account       PropAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  date          DateTime     @default(now())
+  pair          String       // Ej: "BTC/USDT", "XAU/USD", "NQ"
+  direction     String       // LONG | SHORT
+  accountSource String       // Ej: "[Real] Binance Futuros", "[Fondeo] FTMO 50k"
+  entryPrice    Float
+  stopLoss      Float?
+  takeProfit    Float?
+  pnlUsd        Float        // Ganancia o pérdida neta en USD
+  rMultiple     Float?       // Relación Riesgo/Beneficio obtenida (ej. +2.5R, -1R)
+  setupTag      String?      // Ej: "Breakout", "Liquidity Sweep", "EMA Pullback"
+  mistakeTag    String?      // Ej: "Ninguno", "FOMO", "Sin SL", "Sobreapalancado", "Fuera de horario"
+  notes         String?      // Aprendizaje o contexto de la entrada
 }

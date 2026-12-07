@@ -16,6 +16,8 @@ import {
 import { addDays, format, isSameDay, isToday, startOfWeek } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { api, fetchApi } from '../../api/client';
+import { SyncCalendarModal } from '../../components/calendar/SyncCalendarModal';
+import { getArgentinaWeekMondayStr } from '../../utils/argentinaDate';
 
 export interface CalendarSlot {
   id: string;
@@ -34,12 +36,18 @@ interface CalendarioPageProps {
   onOpenReplan?: (taskId: string) => void;
   onOpenNewActivity?: () => void;
   onOpenWeeklyGenerator?: () => void;
+  onOpenSundayRitual?: (nextMondayStr?: string) => void;
+  onOpenWorkspaceWizard?: () => void;
+  onOpenSync?: () => void;
 }
 
 export const CalendarioPage: React.FC<CalendarioPageProps> = ({
   onOpenReplan,
   onOpenNewActivity,
   onOpenWeeklyGenerator,
+  onOpenSundayRitual,
+  onOpenWorkspaceWizard,
+  onOpenSync,
 }) => {
   const [currentMonday, setCurrentMonday] = useState<Date>(() =>
     startOfWeek(new Date(), { weekStartsOn: 1 })
@@ -48,6 +56,8 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedSlot, setSelectedSlot] = useState<CalendarSlot | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [isSyncOpen, setIsSyncOpen] = useState(false);
+  const [sundayRitual, setSundayRitual] = useState<any | null>(null);
 
   const daysOfWeek = useMemo(
     () => [0, 1, 2, 3, 4, 5, 6].map((offset) => addDays(currentMonday, offset)),
@@ -69,40 +79,46 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
 
       let fetchedSlots: CalendarSlot[] = [];
 
-      // 1. Intentar GET /api/planner/current-week
+      // 1. Consultar GET /api/calendar para el rango de la semana seleccionada (incluye sundayRitual)
       try {
-        const weekData = await api.getCurrentWeek();
-        const rawWeekSlots =
-          weekData?.slots ||
-          weekData?.weeklySlots ||
-          (Array.isArray(weekData) ? weekData : []);
-        if (Array.isArray(rawWeekSlots) && rawWeekSlots.length > 0) {
-          fetchedSlots = rawWeekSlots;
+        const calData = await api.getCalendar(startIso, endIso);
+        if (calData?.sundayRitual) {
+          setSundayRitual(calData.sundayRitual);
+        }
+        const rawCalSlots =
+          calData?.slots ||
+          calData?.weeklySlots ||
+          (Array.isArray(calData) ? calData : []);
+        if (Array.isArray(rawCalSlots) && rawCalSlots.length > 0) {
+          fetchedSlots = rawCalSlots;
         }
       } catch (err) {
-        console.warn('api.getCurrentWeek fallback', err);
+        console.warn('api.getCalendar fallback', err);
       }
 
-      // 2. Si no hay slots, intentar GET /api/calendar
+      // 2. Fallback a GET /api/planner/current-week si la semana no trajo slots
       if (fetchedSlots.length === 0) {
         try {
-          const calData = await api.getCalendar(startIso, endIso);
-          const rawCalSlots =
-            calData?.slots ||
-            calData?.weeklySlots ||
-            (Array.isArray(calData) ? calData : []);
-          if (Array.isArray(rawCalSlots) && rawCalSlots.length > 0) {
-            fetchedSlots = rawCalSlots;
+          const weekData = await api.getCurrentWeek();
+          const rawWeekSlots =
+            weekData?.slots ||
+            weekData?.weeklySlots ||
+            (Array.isArray(weekData) ? weekData : []);
+          if (Array.isArray(rawWeekSlots) && rawWeekSlots.length > 0) {
+            fetchedSlots = rawWeekSlots;
           }
         } catch (err) {
-          console.warn('api.getCalendar fallback', err);
+          console.warn('api.getCurrentWeek fallback', err);
         }
       }
 
-      // 3. Si aún está vacío, intentar GET /api/dashboard
+      // 3. Fallback a /api/dashboard si aún está vacío
       if (fetchedSlots.length === 0) {
         try {
           const dashData = await api.getDashboard();
+          if (dashData?.sundayRitual) {
+            setSundayRitual(dashData.sundayRitual);
+          }
           const rawDashSlots =
             dashData?.slots ||
             dashData?.weeklySlots ||
@@ -140,6 +156,21 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
   useEffect(() => {
     loadCalendarData();
   }, [currentMonday]);
+
+  // Detectar enlace directo desde Telegram (?ritual=domingo) para abrir el Ritual Dominical
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('ritual') === 'domingo') {
+      const nextMonday = getArgentinaWeekMondayStr(new Date(), true);
+      if (onOpenSundayRitual) {
+        onOpenSundayRitual(nextMonday);
+      } else if (onOpenWeeklyGenerator) {
+        onOpenWeeklyGenerator();
+      }
+      window.history.replaceState({}, '', '/calendario');
+    }
+  }, []);
 
   const handlePrevWeek = () => {
     setCurrentMonday((prev) => addDays(prev, -7));
@@ -180,11 +211,23 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
     if (categoryFilter === 'ALL') return slots;
     return slots.filter((slot) => {
       const cat = slot.category?.toUpperCase();
-      if (categoryFilter === 'ACADEMIA') {
-        return cat === 'ACADEMIC_CLASS' || cat === 'STUDY_DEEP' || cat === 'ACADEMIA';
+      if (categoryFilter === 'ACADEMIA' || categoryFilter === 'ACADEMIC') {
+        return cat === 'ACADEMIC' || cat === 'ACADEMIC_CLASS' || cat === 'STUDY_DEEP' || cat === 'ACADEMIA';
       }
-      if (categoryFilter === 'DEPORTE') {
-        return cat === 'GYM' || cat === 'DEPORTE';
+      if (categoryFilter === 'DEPORTE' || categoryFilter === 'FITNESS') {
+        return cat === 'FITNESS' || cat === 'GYM' || cat === 'DEPORTE';
+      }
+      if (categoryFilter === 'PROJECTS') {
+        return cat === 'PROJECTS';
+      }
+      if (categoryFilter === 'TRADING') {
+        return cat === 'TRADING';
+      }
+      if (categoryFilter === 'WORK') {
+        return cat === 'WORK' || cat === 'TRABAJO';
+      }
+      if (categoryFilter === 'HOBBIES') {
+        return cat === 'HOBBIES' || cat === 'PASATIEMPO';
       }
       return cat === categoryFilter;
     });
@@ -202,39 +245,65 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
   const getCategoryTheme = (category: string) => {
     const cat = (category || '').toUpperCase();
     switch (cat) {
+      case 'ACADEMIC':
       case 'ACADEMIC_CLASS':
       case 'ACADEMIA':
-        return {
-          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#E50914]',
-          badge: 'bg-[#E50914]/15 text-[#ff7b72] border-[#E50914]/40',
-          label: 'Cursado',
-        };
       case 'STUDY_DEEP':
+      case 'ESTUDIO':
         return {
-          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#f85149]',
-          badge: 'bg-red-950/60 text-red-300 border-red-800/50',
-          label: 'Estudio Profundo',
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#a855f7]',
+          badge: 'bg-purple-950/60 text-purple-300 border-purple-800/50',
+          label: 'Estudio / Cursada',
+        };
+      case 'WORK':
+      case 'TRABAJO':
+        return {
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#38bdf8]',
+          badge: 'bg-sky-950/60 text-sky-300 border-sky-800/50',
+          label: 'Trabajo / Deep Work',
+        };
+      case 'PROJECTS':
+        return {
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#06b6d4]',
+          badge: 'bg-cyan-950/60 text-cyan-300 border-cyan-800/50',
+          label: 'Proyectos / Deep Work',
         };
       case 'TRADING':
         return {
-          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#10b981]',
-          badge: 'bg-emerald-950/60 text-emerald-400 border-emerald-800/50',
-          label: 'Trading',
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-teal-500/60 border-l-2 border-l-[#14b8a6]',
+          badge: 'bg-teal-950/60 text-teal-300 border-teal-800/50',
+          label: 'Trading / Inversiones',
         };
+      case 'FITNESS':
       case 'GYM':
       case 'DEPORTE':
         return {
-          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#3b82f6]',
-          badge: 'bg-blue-950/60 text-blue-300 border-blue-800/50',
-          label: 'Entrenamiento',
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#10b981]',
+          badge: 'bg-emerald-950/60 text-emerald-300 border-emerald-800/50',
+          label: 'Entrenamiento / Salud',
         };
       case 'READING':
+      case 'LECTURA':
         return {
           card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#eab308]',
           badge: 'bg-amber-950/60 text-amber-300 border-amber-800/50',
           label: 'Lectura',
         };
+      case 'HOBBIES':
+      case 'PASATIEMPO':
+      case 'PASATIEMPOS':
+        return {
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#f43f5e]',
+          badge: 'bg-rose-950/60 text-rose-300 border-rose-800/50',
+          label: 'Pasatiempos / Personal',
+        };
       case 'REST':
+      case 'DESCANSO':
+        return {
+          card: 'bg-[#18181D] text-zinc-100 border-[#2A2A33] hover:border-zinc-500 border-l-2 border-l-[#6366f1]',
+          badge: 'bg-indigo-950/60 text-indigo-300 border-indigo-800/50',
+          label: 'Descanso / Buffer',
+        };
       case 'PERSONAL':
       default:
         return {
@@ -298,6 +367,15 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
             <span className="hidden sm:inline">Actualizar</span>
           </button>
 
+          <button
+            onClick={onOpenSync || (() => setIsSyncOpen(true))}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#161b22] text-zinc-300 border border-[#30363d] hover:border-zinc-400 hover:text-white transition-all cursor-pointer"
+            title="Sincronizar con Google Calendar"
+          >
+            <CalendarIcon className="w-3.5 h-3.5 text-zinc-400" />
+            <span className="hidden sm:inline">Sincronizar</span>
+          </button>
+
           {onOpenNewActivity && (
             <button
               onClick={onOpenNewActivity}
@@ -313,12 +391,54 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
               onClick={onOpenWeeklyGenerator}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#E50914] hover:bg-[#b80710] text-white border border-[#E50914] shadow-[0_0_12px_rgba(229,9,20,0.35)] transition-all cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5 text-white" />
-              <span>Generar propuesta semanal</span>
+              <CalendarIcon className="w-3.5 h-3.5 text-white" />
+              <span>Planificar Semana Día por Día</span>
             </button>
           )}
         </div>
       </div>
+
+      {/* Banner Ritual Dominical (Domingo >= 20:00 ART si la semana entrante aún no fue confirmada) */}
+      {sundayRitual?.shouldShowBanner && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#161b22] via-[#1b1528] to-[#1a1118] border border-amber-500/40 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-300">
+              <Moon className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  Domingo 22:00 hs ART
+                </span>
+                <span className="text-[11px] font-mono text-zinc-400">
+                  Próx. Lunes: {sundayRitual.nextMondayStr}
+                </span>
+              </div>
+              <h3 className="text-sm sm:text-base font-extrabold text-white mt-1">
+                🌙 Ritual Dominical: Armá tu semana entrante
+              </h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Cargá en minutos tus cursadas fijas, estudio turno mañana/tarde para tus finales y el bloque protegido de trading.
+              </p>
+            </div>
+          </div>
+
+          {(onOpenSundayRitual || onOpenWeeklyGenerator) && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenSundayRitual
+                  ? onOpenSundayRitual(sundayRitual.nextMondayStr)
+                  : onOpenWeeklyGenerator?.()
+              }
+              className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-[#E50914] hover:bg-[#b80710] text-white shadow-[0_0_16px_rgba(229,9,20,0.4)] transition-all cursor-pointer flex items-center justify-center gap-2 shrink-0"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Planificar Semana Entrante</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Category Filter Pills */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
@@ -327,10 +447,12 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
         </span>
         {[
           { id: 'ALL', label: 'Todo' },
+          { id: 'WORK', label: 'Trabajo & Foco' },
+          { id: 'TRADING', label: 'Trading & Inversiones' },
           { id: 'ACADEMIA', label: 'Facultad & Estudio' },
-          { id: 'TRADING', label: 'Trading' },
           { id: 'DEPORTE', label: 'Gimnasio & Run' },
           { id: 'READING', label: 'Lectura' },
+          { id: 'HOBBIES', label: 'Pasatiempos' },
           { id: 'REST', label: 'Descanso' },
         ].map((f) => (
           <button
@@ -397,13 +519,22 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
               No se encontraron bloques planificados para este período semanal. Puedes generar la propuesta automática basada en tus materias y hábitos.
             </p>
           </div>
-          <div className="pt-2">
+          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            {onOpenNewActivity && (
+              <button
+                onClick={onOpenNewActivity}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-[#21262d] hover:bg-[#30363d] text-white border border-[#30363d] transition-all cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-zinc-300" />
+                <span>+ Crear actividad</span>
+              </button>
+            )}
             <button
-              onClick={onOpenWeeklyGenerator}
+              onClick={onOpenWorkspaceWizard || onOpenWeeklyGenerator}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-[#E50914] hover:bg-[#b80710] text-white shadow-[0_0_14px_rgba(229,9,20,0.35)] transition-all cursor-pointer"
             >
-              <Sparkles className="w-4 h-4 text-white" />
-              <span>Generar propuesta semanal</span>
+              <CalendarIcon className="w-4 h-4 text-white" />
+              <span>📅 Planificar mi semana paso a paso</span>
             </button>
           </div>
         </div>
@@ -633,6 +764,12 @@ export const CalendarioPage: React.FC<CalendarioPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal de sincronización en vivo iCalendar / Google Calendar */}
+      <SyncCalendarModal
+        isOpen={isSyncOpen}
+        onClose={() => setIsSyncOpen(false)}
+      />
     </div>
   );
 };

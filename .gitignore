@@ -1,19 +1,36 @@
-node_modules/
-client/dist/
-server/dist/
-server/.env
-*.log
-.DS_Store
+# Dependencies
 node_modules/
 server/node_modules/
 client/node_modules/
+
+# Build & caches
+dist/
+build/
 client/dist/
 server/dist/
+.vite/
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Env / secrets / credentials
+.env
+.env.*
+!.env.example
 server/.env
+*.key
+*.pem
+credentials*.json
+
+# Databases & backups
 *.db
 *.db-journal
+*.sqlite*
 server/prisma/*.db
 server/prisma/*.db-journal
-.DS_Store
+backups/
+
+# Logs & OS
 *.log
-.vite/
+.DS_Store

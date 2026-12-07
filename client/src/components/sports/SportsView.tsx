@@ -194,7 +194,7 @@ export const SportsView: React.FC = () => {
       {/* Title */}
       <div>
         <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-          Recuperación, Bitácora Diaria & Trading
+          Recuperación, Rendimiento & Bitácora Diaria
         </h2>
         <p className="text-xs text-zinc-400 mt-1">
           Rendimiento físico, balance psicológico y extracción inteligente de hábitos y tareas
@@ -219,9 +219,9 @@ export const SportsView: React.FC = () => {
 
           <ul className="text-[11px] text-zinc-400 space-y-1 font-mono">
             <li>• Lunes: 16:00 / 17:00 (2 — 2.5 horas)</li>
-            <li>• Martes: Temprano (10:30 — 12:45, antes de Consulta Diseño)</li>
-            <li>• Jueves: 16:00 — 18:00 (1h de margen antes de Sistemas a las 19:00)</li>
-            <li>• Viernes: 17:15 — 19:30 (con margen tras terminar Economía a las 17:00)</li>
+            <li>• Martes: 10:30 — 12:45</li>
+            <li>• Jueves: 16:00 — 18:00</li>
+            <li>• Viernes: 17:15 — 19:30</li>
           </ul>
 
           <div className="p-3 bg-[#18181B] border border-[#27272A] rounded-xl text-[10px] text-zinc-300">
@@ -324,7 +324,7 @@ export const SportsView: React.FC = () => {
                 Bitácora del Día (¿Qué hiciste hoy y qué tenés en mente?)
               </label>
               <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                Escribe en prosa libre: cuánto dormiste, qué materias y temas estudiaste, tus horas de foco, cómo te sentiste, si fuiste al gym o entrenaste, tu sesión de trading y qué tareas necesitas encarar mañana.
+                Escribe en prosa libre: cuánto dormiste, qué actividades o proyectos avanzaste, tus horas de foco, cómo te sentiste, tu entrenamiento y qué tareas necesitas encarar mañana.
               </p>
             </div>
 
@@ -332,7 +332,7 @@ export const SportsView: React.FC = () => {
               rows={8}
               value={journalText}
               onChange={(e) => setJournalText(e.target.value)}
-              placeholder="Ej: Hoy dormí 7.5h y me levanté con buena energía. Le metí 3.5h a Paradigmas Unidad 2 completando la guía de ejercicios de funciones puras. Fui al gimnasio a las 17:00 a hacer sesión de empuje. En trading operé la sesión de NY con +28 pips (1:2 R:R) respetando el stop. Para mañana necesito: 1) Repasar Unidad 2 de Paradigmas, 2) Avanzar Unidad 1 de Diseño de Sistemas, 3) Hacer compras de la semana y 4) 20 min de lectura nocturna."
+              placeholder="Ej: Hoy dormí 7.5h y me levanté con buena energía. Completé la sesión de estudio enfocada en los temas prioritarios. Fui al gimnasio a las 17:00 a hacer sesión de empuje. Para mañana necesito: 1) Repasar temas clave, 2) Avanzar con las tareas del proyecto y 3) 20 min de lectura nocturna."
               className="w-full bg-[#18181B] border border-[#27272A] rounded-2xl p-4 text-xs sm:text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-white transition-all leading-relaxed resize-y min-h-[180px]"
             />
 
@@ -408,12 +408,14 @@ export const SportsView: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="p-3 bg-[#18181B] rounded-xl border border-[#27272A]">
-                  <span className="text-[10px] text-zinc-500 font-mono block">Operativa Trading</span>
-                  <span className="text-xs font-bold text-white truncate mt-0.5 block">
-                    {extractedSummary.tradingResult || 'Sin sesión'}
-                  </span>
-                </div>
+                {extractedSummary.tradingResult && (
+                  <div className="p-3 bg-[#18181B] rounded-xl border border-[#27272A]">
+                    <span className="text-[10px] text-zinc-500 font-mono block">Operativa / Foco</span>
+                    <span className="text-xs font-bold text-white truncate mt-0.5 block">
+                      {extractedSummary.tradingResult}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {extractedSummary.tradingPipsRR && (

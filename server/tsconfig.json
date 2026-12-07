@@ -3,6 +3,7 @@
     "target": "ES2022",
     "module": "CommonJS",
     "moduleResolution": "node",
+    "rootDir": "./src",
     "outDir": "./dist",
     "strict": true,
     "esModuleInterop": true,
@@ -22,10 +23,19 @@
     "src/controllers/planner.controller.ts",
     "src/controllers/catalog.controller.ts",
     "src/controllers/calendar.controller.ts",
+    "src/controllers/manualBilling.controller.ts",
+    "src/controllers/aiOnboarding.controller.ts",
+    "src/controllers/customModules.controller.ts",
+    "src/controllers/books.controller.ts",
+    "src/controllers/finance.controller.ts",
+    "src/controllers/portfolio.controller.ts",
     "src/middlewares/authMiddleware.ts",
+    "src/utils/argentinaDate.ts",
+    "src/utils/date.util.ts",
     "src/services/telegram.service.ts",
     "src/services/scheduler.service.ts",
-    "tests/scheduler.service.test.ts"
+    "src/engine/weeklyGenerator.ts",
+    "src/engine/overloadDetector.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }

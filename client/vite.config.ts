@@ -5,6 +5,9 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   server: {
+    allowedHosts: [".ngrok-free.dev"],
+    host: true,
+
     port: 3000,
     proxy: {
       '/api': {
@@ -14,6 +17,9 @@ export default defineConfig({
     },
   },
   preview: {
+    allowedHosts: [".ngrok-free.dev"],
+    host: true,
+
     port: 3000,
     proxy: {
       '/api': {

@@ -11,6 +11,7 @@ export interface AuthenticatedUser {
   name: string | null;
   role: Role;
   plan: PlanTier;
+  hasCompletedOnboarding?: boolean;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -39,65 +40,6 @@ function extractToken(req: Request): string | undefined {
 }
 
 /**
- * Permissive authentication middleware:
- * If a valid token is provided, authenticates the user.
- * If no token is provided, falls back to the default account (Pablo) for backwards compatibility.
- */
-export async function authMiddleware(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-) {
-  try {
-    const token = extractToken(req);
-
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
-        const user = await prisma.user.findUnique({
-          where: { id: decoded.userId },
-          select: { id: true, email: true, name: true, role: true, plan: true },
-        });
-
-        if (user) {
-          req.userId = user.id;
-          req.user = user;
-          return next();
-        }
-      } catch (err: any) {
-        // Token invalid or expired
-        return res.status(401).json({ error: 'Token inválido o expirado' });
-      }
-    }
-
-    // Fallback account
-    let defaultUser = await prisma.user.findFirst({
-      select: { id: true, email: true, name: true, role: true, plan: true },
-    });
-
-    if (!defaultUser) {
-      defaultUser = await prisma.user.create({
-        data: {
-          name: 'Pablo Dominguez',
-          email: 'pablo@lifeflow.local',
-          passwordHash: '',
-          role: Role.ADMIN,
-          plan: PlanTier.PRO,
-        },
-        select: { id: true, email: true, name: true, role: true, plan: true },
-      });
-    }
-
-    req.userId = defaultUser.id;
-    req.user = defaultUser;
-    next();
-  } catch (error: any) {
-    console.error('Error en authMiddleware:', error);
-    next(error);
-  }
-}
-
-/**
  * Strict authentication middleware:
  * Requires a valid JWT token via Authorization Bearer or query token.
  */
@@ -115,7 +57,7 @@ export async function requireAuth(
     const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
-      select: { id: true, email: true, name: true, role: true, plan: true },
+      select: { id: true, email: true, name: true, role: true, plan: true, hasCompletedOnboarding: true },
     });
 
     if (!user) {
@@ -129,6 +71,11 @@ export async function requireAuth(
     return res.status(401).json({ error: 'Token inválido o expirado' });
   }
 }
+
+/**
+ * Aliased to requireAuth to eliminate any insecure fallback or unauthenticated leakage.
+ */
+export const authMiddleware = requireAuth;
 
 /**
  * Subscription tier guard:
